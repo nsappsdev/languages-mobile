@@ -1,5 +1,5 @@
 import React from 'react';
-import { Animated, Dimensions, ScrollView, StyleSheet } from 'react-native';
+import { Animated, Dimensions, Platform, ScrollView, StyleSheet } from 'react-native';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import type { AppSettings } from '@/src/types/domain';
 import { ReaderScreen } from '../reader-screen';
@@ -111,6 +111,35 @@ it('keeps Return available across pause and resumes following only after it is p
   expect(scrollTo).toHaveBeenLastCalledWith({ y: 310, animated: true });
 });
 
+it('centers the current position when Return is pressed while paused', async () => {
+  jest.spyOn(ScrollView.prototype, 'scrollTo').mockImplementation(scrollTo);
+  const scroll = renderer.root.findByProps({ testID: 'reader-scroll' });
+  await act(async () => {
+    scroll.props.onLayout({ nativeEvent: { layout: { height: 300 } } });
+    renderer.root.findByProps({ testID: 'reader-page' }).props.onLayout({ nativeEvent: { layout: { y: 20 } } });
+    renderer.root.findByProps({ testID: 'reader-passage' }).props.onLayout({ nativeEvent: { layout: { y: 200 } } });
+    renderer.root.findByProps({ testID: 'reader-word-cat2' }).props.onLayout({ nativeEvent: { layout: { y: 220, height: 40 } } });
+    scroll.props.onScrollBeginDrag();
+  });
+  mockAudio.playing = false; mockAudio.sample = 750; await refresh();
+  scrollTo.mockClear();
+  await act(async () => button('accessibilityLabel', 'Return to current').props.onPress());
+  expect(scrollTo).toHaveBeenLastCalledWith({ y: 310, animated: true });
+});
+
+it('treats a web wheel gesture as manual scrolling without mistaking programmatic scroll for a gesture', async () => {
+  const original = Object.getOwnPropertyDescriptor(Platform, 'OS');
+  try {
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+    await refresh();
+    expect(renderer.root.findAll(node => node.props.accessibilityLabel === 'Return to current')).toHaveLength(0);
+    await act(async () => renderer.root.findByProps({ testID: 'reader-scroll-region' }).props.onWheel());
+    expect(button('accessibilityLabel', 'Return to current')).toBeDefined();
+  } finally {
+    if (original) Object.defineProperty(Platform, 'OS', original);
+  }
+});
+
 it('resets manual follow when advancing to the next text', async () => {
   const original = mockResource.response;
   try {
@@ -141,6 +170,7 @@ it('reading disables main playback and plays only a contextual clip for unknown 
   expect(saveReaderChange).not.toHaveBeenCalled();
   expect(button('testID', 'reader-word-cat2').props.accessibilityState.selected).toBe(true);
   mockAudio.sample = 750; await refresh();
+  expect(renderer.root.findAll(node => node.props.children === '0:01')).not.toHaveLength(0);
   await act(async () => button('accessibilityLabel', 'Listening mode').props.onPress());
   expect(mockAudio.setSample).toHaveBeenLastCalledWith(100);
   expect(button('accessibilityLabel', 'Mode Listen')).toBeDefined();
@@ -161,6 +191,20 @@ it('reading taps remain contextual while paused/loading and missing sentence aud
     await tapWord('a1');
     expect(mockAudio.play).not.toHaveBeenCalled();
   } finally { mockResource.response = original; }
+});
+
+it('does not move the passage to follow contextual audio in reading mode', async () => {
+  jest.spyOn(ScrollView.prototype, 'scrollTo').mockImplementation(scrollTo);
+  await act(async () => button('accessibilityLabel', 'Reading mode').props.onPress());
+  await act(async () => {
+    renderer.root.findByProps({ testID: 'reader-scroll' }).props.onLayout({ nativeEvent: { layout: { height: 300 } } });
+    renderer.root.findByProps({ testID: 'reader-page' }).props.onLayout({ nativeEvent: { layout: { y: 20 } } });
+    renderer.root.findByProps({ testID: 'reader-passage' }).props.onLayout({ nativeEvent: { layout: { y: 200 } } });
+    renderer.root.findByProps({ testID: 'reader-word-cat2' }).props.onLayout({ nativeEvent: { layout: { y: 220, height: 40 } } });
+  });
+  scrollTo.mockClear();
+  mockAudio.sample = 750; await refresh();
+  expect(scrollTo).not.toHaveBeenCalled();
 });
 
 it('reading tap selects a sentence asset when narration is split and ignores unavailable recordings', () => {

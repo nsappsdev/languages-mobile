@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, Easing, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Animated, Easing, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useSession } from '@/src/shared/auth/session-context';
@@ -52,8 +52,9 @@ function ReadingWorkspace({ response, settings, fontNotice }: { response: Reader
     ? audio.repetition?.kind === 'word' ? audio.occurrenceId : activeId
     : null;
   const pulseKey = audio.repetition ? `${audio.repetition.kind}:${audio.repetition.index}:${audio.repetition.total}` : 'narration';
-  const position = Math.min(text.narration.frameCount, audio.sample);
-  const listeningSample = useRef(position);
+  const listeningSample = useRef(Math.min(text.narration.frameCount, audio.sample));
+  // Contextual reading clips use the audio engine but never move narration progress.
+  const position = reading ? listeningSample.current : Math.min(text.narration.frameCount, audio.sample);
   const followId = activeId ?? text.occurrences.find(o => o.sentenceId ===
     (text.sentences.find(s => position >= s.startSample && position < s.endSample)
       ?? [...text.sentences].reverse().find(s => position >= s.startSample))?.id)?.id ?? null;
@@ -65,20 +66,22 @@ function ReadingWorkspace({ response, settings, fontNotice }: { response: Reader
   const [passageY, setPassageY] = useState<number | null>(null);
   const [manualScroll, setManualScroll] = useState(false);
   const lastFollow = useRef<string | null>(null);
+  const forceFollow = useRef(false);
   useEffect(() => {
-    wordLayouts.current.clear(); lastFollow.current = null;
+    wordLayouts.current.clear(); lastFollow.current = null; forceFollow.current = false;
     setManualScroll(false); setPageY(null); setPassageY(null);
   }, [text.textReleaseId]);
   useEffect(() => {
-    if (!audio.playing || manualScroll || !followId || !viewportHeight || pageY === null || passageY === null) return;
+    if ((reading && !forceFollow.current) || (!audio.playing && !forceFollow.current) || manualScroll || !followId || !viewportHeight || pageY === null || passageY === null) return;
     const bounds = wordLayouts.current.get(followId);
     if (!bounds) return;
     const key = `${text.textReleaseId}:${followId}`;
-    if (lastFollow.current === key) return;
+    if (lastFollow.current === key && !forceFollow.current) return;
     lastFollow.current = key;
+    forceFollow.current = false;
     scrollRef.current?.scrollTo({ y: Math.max(0, pageY + passageY + bounds.y + bounds.height / 2 - viewportHeight / 2), animated: true });
-  }, [audio.playing, manualScroll, followId, viewportHeight, pageY, passageY, layoutRevision, text.textReleaseId]);
-  const returnToCurrent = () => { lastFollow.current = null; setManualScroll(false); };
+  }, [audio.playing, reading, manualScroll, followId, viewportHeight, pageY, passageY, layoutRevision, text.textReleaseId]);
+  const returnToCurrent = () => { forceFollow.current = true; lastFollow.current = null; setManualScroll(false); };
   const plans = useMemo(() => reading ? [] : availableModes.map(item => ({ id: item.id, steps: buildPlayback(text, item, states) })), [reading, availableModes, text, states]);
   const preloadFrom = text.sentences.find(sentence => position < sentence.endSample)?.startSample ?? 0;
   const warm = audio.warm;
@@ -108,12 +111,16 @@ function ReadingWorkspace({ response, settings, fontNotice }: { response: Reader
   useEffect(() => {
     let active = true;
     const progress = response.progress.find(p => p.textReleaseId === text.textReleaseId);
+    listeningSample.current = progress?.completed ? 0 : progress?.lastSample ?? 0;
     setSample(progress?.completed ? 0 : progress?.lastSample ?? 0);
     if (user) void pendingReaderChanges(user.id).then(changes => {
       if (!active) return;
       setStates(previous => ({ ...previous, ...Object.fromEntries(changes.flatMap(c => c.kind === 'word' ? [[wordKey(c.textReleaseId, c.occurrenceId), c.status]] : [])) }));
       const saved = changes.find(c => c.kind === 'progress' && c.textReleaseId === text.textReleaseId);
-      if (saved?.kind === 'progress') setSample(saved.completed ? 0 : saved.lastSample);
+      if (saved?.kind === 'progress') {
+        listeningSample.current = saved.completed ? 0 : saved.lastSample;
+        setSample(listeningSample.current);
+      }
     });
     return () => { active = false; };
   }, [response.progress, setSample, text.textReleaseId, user]);
@@ -165,7 +172,8 @@ function ReadingWorkspace({ response, settings, fontNotice }: { response: Reader
       <Pressable accessibilityRole="button" accessibilityLabel="Back to lessons" onPress={() => { audio.stop(); persist(); router.replace('/(tabs)/lessons'); }} style={styles.back}><Ionicons name="arrow-back" size={22} color={palette.primaryStrong} accessible={false} /></Pressable>
       <View style={styles.heading}><Text style={styles.textNumber}>TEXT {textIndex + 1} OF {response.manifest.texts.length}</Text><Text numberOfLines={2} style={styles.lessonTitle}>{response.manifest.title}</Text></View>
     </View>
-    <View style={styles.scrollRegion}>
+    <View testID="reader-scroll-region" style={styles.scrollRegion}
+      {...(Platform.OS === 'web' ? { onWheel: () => setManualScroll(true) } : {})}>
     <ScrollView testID="reader-scroll" ref={scrollRef} onLayout={event => setViewportHeight(event.nativeEvent.layout.height)}
       onScrollBeginDrag={() => setManualScroll(true)} contentContainerStyle={styles.readingScroll}>
       <View testID="reader-page" onLayout={event => setPageY(event.nativeEvent.layout.y)} style={styles.page}>
