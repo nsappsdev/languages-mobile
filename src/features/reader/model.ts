@@ -79,6 +79,22 @@ export function sentenceStartSample(text: ReaderText, occurrence: ReaderOccurren
     ?? 0;
 }
 
+/** A reading tap plays one published clip, never a repetition plan. */
+export function readingTapSteps(text: ReaderText, occurrence: ReaderOccurrence, status?: WordStatus): PlaybackStep[] {
+  const clip = status === 'LEARNING' ? occurrence.learning?.clip : undefined;
+  if (clip?.id && clip.frameCount > 0) return [{ asset: clip, channel: 'drill', startSample: 0,
+    endSample: clip.frameCount, narrationSample: occurrence.startSample, occurrenceId: occurrence.id }];
+  const sentence = text.sentences.find(item => item.id === occurrence.sentenceId);
+  if (!sentence || sentence.endSample <= sentence.startSample) return [];
+  if (text.narrationSource === 'SENTENCES' || !('id' in text.narration)) {
+    return sentence.asset?.id && sentence.asset.frameCount > 0 ? [{ asset: sentence.asset, channel: 'narration', segmentId: sentence.id,
+      startSample: 0, endSample: Math.min(sentence.asset.frameCount, sentence.endSample - sentence.startSample),
+      narrationSample: sentence.startSample, timelineOffset: sentence.startSample }] : [];
+  }
+  return text.narration.frameCount >= sentence.endSample ? [{ asset: text.narration, channel: 'narration',
+    startSample: sentence.startSample, endSample: sentence.endSample, narrationSample: sentence.startSample }] : [];
+}
+
 export function buildPlayback(text: ReaderText, mode: ReadingModeSettings, states: Record<string, WordStatus>, startSample = 0) {
   const narration = (start: number, end: number): PlaybackStep[] => {
     if (end <= start) return [];
