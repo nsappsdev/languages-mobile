@@ -130,7 +130,13 @@ export function createPlaybackTrack(steps: PlaybackStep[], assets: ReadonlyMap<s
   return { parts: [wavHeader(frameCount), ...parts], spans, frameCount, sampleRate: TRACK_SAMPLE_RATE };
 }
 
-export function trackPosition(track: Pick<PlaybackTrack, 'spans' | 'frameCount'>, position: number) {
+interface TrackPosition {
+  sample: number;
+  occurrenceId: string | null;
+  repetition?: NonNullable<PlaybackStep['repetition']> & { occurrenceId?: string };
+}
+
+export function trackPosition(track: Pick<PlaybackTrack, 'spans' | 'frameCount'>, position: number): TrackPosition {
   const frame = Math.max(0, Math.min(track.frameCount, position));
   let low = 0, high = track.spans.length - 1;
   while (low < high) {
@@ -139,6 +145,9 @@ export function trackPosition(track: Pick<PlaybackTrack, 'spans' | 'frameCount'>
   }
   const span = track.spans[low];
   const source = span.silence ? span.sourceEnd : Math.min(span.sourceEnd, span.sourceStart + Math.max(0, frame - span.start));
+  const repetition = span.step.repetition;
+  // Keep the drill target through silent gaps without highlighting it during silence.
   return { sample: span.step.channel === 'drill' && span.step.repetition?.kind !== 'sentence' ? span.step.narrationSample : source + (span.step.timelineOffset ?? 0),
-    occurrenceId: span.silence ? null : span.step.occurrenceId ?? null, repetition: span.step.repetition };
+    occurrenceId: span.silence ? null : span.step.occurrenceId ?? null,
+    repetition: repetition && { ...repetition, occurrenceId: repetition.kind === 'word' ? span.step.occurrenceId : undefined } };
 }

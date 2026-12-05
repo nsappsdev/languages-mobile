@@ -46,11 +46,18 @@ it('opens in text order, prepares only this text, and resets revealed meanings w
   expect(order()).toEqual(['Play word first', 'Play word later']);
   expect(mockPlaybackArgs).toHaveBeenLastCalledWith('token', 'user', 'pub-release-a');
   expect(mockAudio.preload.mock.calls.at(-1)![0].flat().map((step: any) => step.occurrenceId)).toEqual(['first', 'later']);
+  const visibleTranslation = () => renderer.root.findAll(node => node.props.children === 'կատու');
+  expect(visibleTranslation()).toHaveLength(0);
   await act(async () => button('Reveal Armenian translation for first').props.onPress());
   expect(button('Hide Armenian translation for first')).toBeDefined();
+  expect(visibleTranslation().length).toBeGreaterThan(0);
+  await act(async () => button('Hide Armenian translation for first').props.onPress());
+  expect(visibleTranslation()).toHaveLength(0);
+  await act(async () => button('Reveal Armenian translation for first').props.onPress());
   await act(async () => button('Shuffle words').props.onPress());
   expect(order()).toEqual(['Play word later', 'Play word first']);
   expect(button('Reveal Armenian translation for first')).toBeDefined();
+  expect(visibleTranslation()).toHaveLength(0);
   await act(async () => button('Restore text order').props.onPress());
   expect(order()).toEqual(['Play word first', 'Play word later']);
 });

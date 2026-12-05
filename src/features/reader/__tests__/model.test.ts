@@ -1,4 +1,4 @@
-import { activeOccurrence, buildPlayback, DEFAULT_MODES, meaning, nextUnknownStatus, sentenceParts, sentenceStartSample, sentenceTokens, textTokens, wordKey } from '../model';
+import { activeOccurrence, buildPlayback, DEFAULT_MODES, meaning, nextUnknownStatus, sentenceStartSample, textTokens, wordKey } from '../model';
 import { fixture, sentenceFixture } from '../testing/fixture';
 
 describe('immutable occurrence-based reading', () => {
@@ -24,14 +24,22 @@ describe('immutable occurrence-based reading', () => {
     expect(resumed[0].startSample).toBe(550);
   });
   it('preserves source punctuation and gives repeated words independent meanings', () => {
-    expect(sentenceParts(fixture, fixture.sentences[0]).map(p => p.text).join('')).toBe(fixture.text);
-    const tokenized = sentenceTokens(fixture, fixture.sentences[0]);
-    expect(tokenized.prefix + tokenized.tokens.map(token => token.word + token.suffix).join('')).toBe(fixture.text);
     const passage = textTokens(fixture);
-    expect(passage.prefix + passage.tokens.map(token => token.word + token.suffix).join('')).toBe(fixture.text);
+    expect(passage.prefix + passage.tokens.map(token => token.leading + token.word + token.suffix).join('')).toBe(fixture.text);
     expect(meaning(fixture.occurrences[1])).toBe('կատու');
     expect(meaning(fixture.occurrences[3])).toBe('երկրորդ կատու');
     expect(wordKey('release-a', 'cat1')).not.toBe(wordKey('release-b', 'cat1'));
+  });
+  it('attaches opening marks to the next word and preserves closing marks and paragraph breaks', () => {
+    const text = '"A cat!"\r\n\r\n(A “cat”?)';
+    const occurrences = [...text.matchAll(/[A-Za-z]+/g)].map((match, index) => ({
+      ...fixture.occurrences[index], charStart: match.index, charEnd: match.index + match[0].length,
+    }));
+    const passage = textTokens({ ...fixture, text, occurrences });
+    expect(passage.tokens.map(({ leading, word, suffix }) => [leading, word, suffix])).toEqual([
+      ['"', 'A', ' '], ['', 'cat', '!"\r\n\r\n'], ['(', 'A', ' '], ['“', 'cat', '”?)'],
+    ]);
+    expect(passage.prefix + passage.tokens.map(token => token.leading + token.word + token.suffix).join('')).toBe(text);
   });
   it('marks a word unknown directly and lets the learner undo that choice', () => {
     expect(nextUnknownStatus(undefined)).toBe('LEARNING');

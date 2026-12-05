@@ -6,7 +6,7 @@ import { frameAtSample, playbackSegments, segmentAt, segmentKey, type PlaybackSe
 
 export type PlaybackState = {
   playing: boolean; loading: boolean; sample: number; occurrenceId: string | null;
-  error: string | null; repetition?: PlaybackStep['repetition']; canResume: boolean;
+  error: string | null; repetition?: ReturnType<typeof trackPosition>['repetition']; canResume: boolean;
 };
 export const initialPlaybackState: PlaybackState = {
   playing: false, loading: false, sample: 0, occurrenceId: null, error: null, canResume: false,

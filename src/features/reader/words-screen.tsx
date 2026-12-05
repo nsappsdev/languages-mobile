@@ -105,7 +105,7 @@ export function WordsScreen() {
 
               <View style={styles.detailHeader}>
                 <Text accessibilityRole="header" style={styles.detailTitle}>{selectedText.title}</Text>
-                <Text style={ui.subtitle}>Tap an English word to hear it. Tap its blurred translation to reveal it.</Text>
+                <Text style={ui.subtitle}>Tap an English word to hear it. Tap the covered translation to reveal it.</Text>
               </View>
 
               <View style={styles.orderRow}>
@@ -157,11 +157,8 @@ export function WordsScreen() {
                         accessibilityState={{ expanded: isRevealed }}
                         onPress={() => setRevealed(current => ({ ...current, [key]: !current[key] }))}
                         style={({ pressed }) => [styles.translationSide, pressed && styles.pressed]}>
-                        <Text
-                          numberOfLines={2}
-                          style={[styles.translation, !isRevealed && styles.blurredTranslation]}>
-                          {translation || '—'}
-                        </Text>
+                        {isRevealed ? <Text numberOfLines={2} style={styles.translation}>{translation || '—'}</Text>
+                          : <View style={styles.translationCover} accessible={false} aria-hidden />}
                       </Pressable>
                     </View>
                   );
@@ -332,11 +329,12 @@ const styles = StyleSheet.create({
     lineHeight: 28,
     textAlign: 'right',
   },
-  blurredTranslation: {
-    color: 'transparent',
-    textShadowColor: palette.primaryStrong,
-    textShadowOffset: { width: 0, height: 0 },
-    textShadowRadius: 8,
+  translationCover: {
+    width: '65%',
+    maxWidth: spacing[16],
+    height: spacing[4],
+    backgroundColor: palette.borderStrong,
+    borderRadius: radii.full,
   },
   emptyCard: {
     backgroundColor: palette.surface,

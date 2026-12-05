@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, Easing, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Animated, Easing, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions, type LayoutChangeEvent } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useSession } from '@/src/shared/auth/session-context';
@@ -46,7 +46,7 @@ function ReadingWorkspace({ response, settings, fontNotice }: { response: Reader
   const [mode, setMode] = useState<ReadingModeSettings>(() => availableModes[0]);
   const reading = mode.id === READING_MODE_ID;
   const audio = usePlayback(token ?? '', user?.id ?? '', response.publicationId);
-  const tokenized = textTokens(text);
+  const tokenized = useMemo(() => textTokens(text), [text]);
   const activeId = audio.occurrenceId ?? activeOccurrence(text, audio.sample);
   const pulseOccurrenceId = audio.playing
     ? audio.repetition?.kind === 'word' ? audio.occurrenceId : activeId
@@ -55,7 +55,7 @@ function ReadingWorkspace({ response, settings, fontNotice }: { response: Reader
   const listeningSample = useRef(Math.min(text.narration.frameCount, audio.sample));
   // Contextual reading clips use the audio engine but never move narration progress.
   const position = reading ? listeningSample.current : Math.min(text.narration.frameCount, audio.sample);
-  const currentWordId = activeId ?? text.occurrences.find(o => o.sentenceId ===
+  const currentWordId = audio.repetition?.occurrenceId ?? activeId ?? text.occurrences.find(o => o.sentenceId ===
     (text.sentences.find(s => position >= s.startSample && position < s.endSample)
       ?? [...text.sentences].reverse().find(s => position >= s.startSample))?.id)?.id ?? null;
   const scrollRef = useRef<ScrollView>(null);
@@ -187,22 +187,35 @@ function ReadingWorkspace({ response, settings, fontNotice }: { response: Reader
         {activationError ? <Text accessibilityRole="alert" style={ui.notice}>{activationError}</Text> : null}
         <View testID="reader-passage" onLayout={event => setPassageY(event.nativeEvent.layout.y)} style={styles.passageFlow}>
           {tokenized.prefix ? <Text style={[styles.passage, passageType(settings)]}>{tokenized.prefix}</Text> : null}
-          {tokenized.tokens.map(token => <ReaderWordToken key={token.occurrence.id} {...token}
-            status={states[wordKey(text.textReleaseId, token.occurrence.id)]}
-            active={token.occurrence.id === activeId && audio.playing}
-            disabled={finishing || activating}
-            pulseKey={pulseOccurrenceId === token.occurrence.id ? pulseKey : null}
-            settings={settings} onToggle={() => toggleUnknown(token.occurrence)}
-            audioHint={reading ? states[wordKey(text.textReleaseId, token.occurrence.id)] === 'LEARNING' && token.occurrence.learning && token.occurrence.learning.clip.frameCount > 0
-              ? 'play unknown-word clip' : 'play sentence' : 'jump to sentence'}
-            onLayout={event => {
-              const { y, height } = event.nativeEvent.layout;
-              const previous = wordLayouts.current.get(token.occurrence.id);
-              if (previous?.y === y && previous.height === height) return;
-              wordLayouts.current.set(token.occurrence.id, { y, height });
-              if (token.occurrence.id === currentWordId) setLayoutRevision(n => n + 1);
-            }}
-            onSeek={reading ? () => tapReadingWord(token.occurrence) : audio.playing || audio.loading ? () => start(sentenceStartSample(text, token.occurrence)) : undefined} />)}
+          {tokenized.tokens.map(({ suffix, ...token }) => {
+            const [trailing, ...lines] = suffix.split(/\r\n|[\r\n\u2028\u2029]/u);
+            const hasLineBreak = lines.length > 0;
+            const indent = lines.pop();
+            const { occurrence } = token;
+            const status = states[wordKey(text.textReleaseId, occurrence.id)];
+            const hasUnknownClip = status === 'LEARNING' && occurrence.learning && occurrence.learning.clip.frameCount > 0;
+            return (
+              <Fragment key={occurrence.id}>
+                <ReaderWordToken {...token} suffix={trailing}
+                  status={status} active={occurrence.id === activeId && audio.playing}
+                  disabled={finishing || activating} pulseKey={pulseOccurrenceId === occurrence.id ? pulseKey : null}
+                  settings={settings} onToggle={() => toggleUnknown(occurrence)}
+                  audioHint={reading ? hasUnknownClip ? 'play unknown-word clip' : 'play sentence' : 'jump to sentence'}
+                  onLayout={event => {
+                    const { y, height } = event.nativeEvent.layout;
+                    const previous = wordLayouts.current.get(occurrence.id);
+                    if (previous?.y === y && previous.height === height) return;
+                    wordLayouts.current.set(occurrence.id, { y, height });
+                    if (occurrence.id === currentWordId) setLayoutRevision(n => n + 1);
+                  }}
+                  onSeek={reading ? () => tapReadingWord(occurrence) : audio.playing || audio.loading ? () => start(sentenceStartSample(text, occurrence)) : undefined} />
+                {hasLineBreak ? <View testID={`reader-line-break-${occurrence.id}`} style={styles.lineBreak}>
+                  {lines.length ? <Text style={[styles.passage, passageType(settings)]}>{lines.join('\n')}{'\u200b'}</Text> : null}
+                </View> : null}
+                {indent ? <Text style={[styles.passage, passageType(settings)]}>{indent}</Text> : null}
+              </Fragment>
+            );
+          })}
         </View>
         <SyncNotice />
       </View>
@@ -216,10 +229,9 @@ function ReadingWorkspace({ response, settings, fontNotice }: { response: Reader
       {audio.error ? <Text accessibilityRole="alert" style={ui.notice}>{audio.error}</Text> : null}
       {audio.repetition ? <Text accessibilityLiveRegion="polite" style={styles.repetition}>{audio.repetition.label} · {audio.repetition.kind === 'word' ? 'Play' : 'Replay'} {audio.repetition.index} of {audio.repetition.total}{audio.canResume ? ' · Paused' : ''}</Text> : null}
       <View style={styles.modeRow}>{availableModes.map(item => {
-        const label = item.id === READING_MODE_ID ? 'Reading' : item.displayName;
         const selected = item.id === mode.id;
-        return <Pressable key={item.id} accessibilityRole="button" accessibilityLabel={`Mode ${label}`} accessibilityState={{ selected }}
-          onPress={() => selectMode(item)} style={[styles.mode, selected && styles.modeActive]}><Text style={[styles.modeText, selected && styles.modeActiveText]}>{label}</Text></Pressable>;
+        return <Pressable key={item.id} accessibilityRole="button" accessibilityLabel={`Mode ${item.displayName}`} accessibilityState={{ selected }}
+          onPress={() => selectMode(item)} style={[styles.mode, selected && styles.modeActive]}><Text style={[styles.modeText, selected && styles.modeActiveText]}>{item.displayName}</Text></Pressable>;
       })}</View>
       <Pressable accessibilityRole="button" accessibilityLabel="Seek narration" disabled={reading} onLayout={event => setTimelineWidth(event.nativeEvent.layout.width)}
         onPress={event => { if (!reading && timelineWidth) start(Math.round(Math.max(0, Math.min(1, event.nativeEvent.locationX / timelineWidth)) * text.narration.frameCount)); }} style={styles.timelineTouch}>
@@ -246,9 +258,10 @@ function passageType(settings: AppSettings) {
   };
 }
 
-function ReaderWordToken({ occurrence, word, suffix, status, active, disabled, pulseKey, settings, onToggle, onSeek, onLayout, audioHint }: {
+function ReaderWordToken({ occurrence, word, leading, suffix, status, active, disabled, pulseKey, settings, onToggle, onSeek, onLayout, audioHint }: {
   occurrence: ReaderOccurrence;
   word: string;
+  leading: string;
   suffix: string;
   status: WordStatus | undefined;
   active: boolean;
@@ -265,7 +278,7 @@ function ReaderWordToken({ occurrence, word, suffix, status, active, disabled, p
   const missingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [showMissing, setShowMissing] = useState(false);
   const [wordWidth, setWordWidth] = useState(0);
-  const [suffixWidth, setSuffixWidth] = useState<number | null>(null);
+  const [punctuationWidths, setPunctuationWidths] = useState<Partial<Record<'leading' | 'suffix', number>>>({});
   const {fontScale,width:screenWidth}=useWindowDimensions();
   const [translationMeasurement,setTranslationMeasurement]=useState<{key:string;width:number}|null>(null);
   const unknown = status === 'LEARNING';
@@ -275,6 +288,12 @@ function ReaderWordToken({ occurrence, word, suffix, status, active, disabled, p
   const translationMinSize = Math.min(translationMaxSize, settings.translationFontMinSize);
   const measureKey=`${settings.translationFontFamily}:${settings.translationFontId}:${translationMaxSize}:${fontScale}:${availableTranslation}`;
   const measuredWordWidth = wordWidth || Math.ceil(word.length * settings.mainTextFontSize * 0.56);
+  const punctuationWidth = (part: 'leading' | 'suffix', value: string) => value
+    ? punctuationWidths[part] ?? Math.ceil(value.length * settings.mainTextFontSize * 0.56 * fontScale) : 0;
+  const measurePunctuation = (part: 'leading' | 'suffix', event: LayoutChangeEvent) => {
+    const width = Math.ceil(event.nativeEvent.layout.width);
+    setPunctuationWidths(previous => previous[part] === width ? previous : { ...previous, [part]: width });
+  };
   const fittedTranslation = fitTranslationLabel({
     availableWidth: measuredWordWidth,
     maxFontSize: translationMaxSize,
@@ -285,7 +304,7 @@ function ReaderWordToken({ occurrence, word, suffix, status, active, disabled, p
     measuredWidth:translationMeasurement?.key===measureKey?translationMeasurement.width:undefined,
     fontScale,
     maxContainerWidth: Math.max(1, Math.min(layout.readableMaxWidth, screenWidth - 2 * layout.phoneGutter)
-      - (suffixWidth ?? Math.ceil(suffix.length * settings.mainTextFontSize * 0.56 * fontScale))),
+      - punctuationWidth('leading', leading) - punctuationWidth('suffix', suffix)),
   });
   const translationLineHeight = Math.ceil((settings.translationLineHeight?translationMaxSize*settings.translationLineHeight:translationMaxSize+4)*fontScale-0.0001);
   const translationWidth = fittedTranslation.containerWidth;
@@ -332,6 +351,7 @@ function ReaderWordToken({ occurrence, word, suffix, status, active, disabled, p
   });
 
   const contents = <View testID={`reader-row-gap-${occurrence.id}`} style={[styles.tokenGroup,{marginBottom:settings.readingRowGap??4}]}>
+    {leading ? <Text onLayout={event => measurePunctuation('leading', event)} style={[styles.passage, passageType(settings)]}>{leading}</Text> : null}
     <View testID={`reader-translation-gap-${occurrence.id}`} style={[styles.token, {
       paddingTop: translationLineHeight + (settings.translationGap??2), minWidth: translation ? translationWidth : undefined,
     }]}>
@@ -356,10 +376,7 @@ function ReaderWordToken({ occurrence, word, suffix, status, active, disabled, p
         setWordWidth(previous => previous === width ? previous : width);
       }} style={[styles.passage, passageType(settings), unknown && styles.unknownWord, active && styles.currentWord]}>{word}</Text>
     </View>
-    {suffix ? <Text onLayout={event => {
-      const width = Math.ceil(event.nativeEvent.layout.width);
-      setSuffixWidth(previous => previous === width ? previous : width);
-    }} style={[styles.passage, passageType(settings)]}>{suffix}</Text> : null}
+    {suffix ? <Text onLayout={event => measurePunctuation('suffix', event)} style={[styles.passage, passageType(settings)]}>{suffix}</Text> : null}
   </View>;
 
   return <Pressable testID={`reader-word-${occurrence.id}`} onLayout={onLayout} accessibilityRole="button"
@@ -387,6 +404,7 @@ const styles = StyleSheet.create({
   instructions: { color: palette.inkMuted, fontSize: 13, lineHeight: 20 },
   markAll: { alignItems: 'flex-start', gap: spacing[2] },
   passageFlow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-end' },
+  lineBreak: { width: '100%' },
   tokenGroup: { alignItems: 'flex-end', flexDirection: 'row', flexShrink: 0, marginBottom: 4 },
   token: { alignItems: 'center', flexShrink: 0, position: 'relative' },
   translationLane: { alignItems: 'center', left: 0, overflow: 'visible', position: 'absolute', right: 0, top: 0 },

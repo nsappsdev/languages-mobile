@@ -4,6 +4,7 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import type { AppSettings } from '@/src/types/domain';
 import { ReaderScreen } from '../reader-screen';
 import { DEFAULT_MODES, readingTapSteps, type PlaybackStep } from '../model';
+import type { PlaybackState } from '../sentence-playback';
 import { saveReaderChange } from '../state-store';
 import { sentenceFixture } from '../testing/fixture';
 import type { ReaderResponse } from '../types';
@@ -30,7 +31,7 @@ const response: ReaderResponse = {
   progress: [],
 };
 const settings: AppSettings = {
-  id: 'settings', readingModes: DEFAULT_MODES.map(mode => mode.id === 'deep_learning' ? { ...mode, displayName: 'Deep Learning' } : mode),
+  id: 'settings', readingModes: DEFAULT_MODES,
   mainTextFontFamily: 'System', mainTextFontSize: 20,
   translationFontFamily: 'System', translationFontSize: 12, translationFontMinSize: 8, translationFontMaxSize: 12,
   translationLetterSpacingMin: -1, translationLetterSpacingMax: 0,
@@ -38,7 +39,7 @@ const settings: AppSettings = {
 };
 const mockResource = { response, settings };
 const mockAudio = {
-  playing: true, loading: false, sample: 100, occurrenceId: null as string | null, repetition: undefined as PlaybackStep['repetition'],
+  playing: true, loading: false, sample: 100, occurrenceId: null as string | null, repetition: undefined as PlaybackState['repetition'],
   error: null, canResume: false, setSample: jest.fn(),
   play: jest.fn(async (_steps: PlaybackStep[], _pauseMs: number, _publicationId?: string, _sample?: number) => undefined), warm: jest.fn(),
   pause: jest.fn(), stop: jest.fn(), resume: jest.fn(),
@@ -86,10 +87,12 @@ it('keeps the passage still through narration and repetitions, even after a manu
   expect(scrollTo).toHaveBeenLastCalledWith({ y: 310, animated: true });
   await scrollPassage(310);
   mockAudio.occurrenceId = 'a1';
-  mockAudio.repetition = { kind: 'word', label: 'A', index: 2, total: 5 };
+  mockAudio.repetition = { kind: 'word', label: 'A', index: 2, total: 5, occurrenceId: 'a1' };
   await refresh();
   expect(returnUp()).toBeDefined();
   mockAudio.occurrenceId = null;
+  await refresh();
+  expect(returnUp()).toBeDefined();
   mockAudio.repetition = undefined;
   await refresh();
   expect(returnUp()).toBeUndefined();
@@ -230,21 +233,23 @@ it('leaves word choices unchanged when bulk selection fails', async () => {
   expect(renderer.root.findAll(node => node.props.accessibilityRole === 'alert').some(node => node.props.children === 'Please reconnect and try again.')).toBe(true);
 });
 
-it('preserves the admin mode order and uses Reading in the legacy Deep Learning slot', async () => {
+it('uses the admin names and order while keeping reading behavior tied to its settings ID', async () => {
   const original = mockResource.settings;
   try {
     mockResource.settings = { ...settings, readingModes: settings.readingModes.map((mode, index) => ({
-      ...mode, displayName: ['First listen', 'Word practice', 'Sentence practice'][index], order: 2 - index,
+      ...mode, displayName: ['First listen', 'Word practice', 'Read quietly'][index], order: 2 - index,
     })) };
     await refresh();
     const modes = renderer.root.findAll(node => typeof node.props.onPress === 'function'
       && node.props.accessibilityLabel?.startsWith('Mode '));
     expect(modes.map(node => node.props.accessibilityLabel)).toEqual([
-      'Mode Reading', 'Mode Word practice', 'Mode First listen',
+      'Mode Read quietly', 'Mode Word practice', 'Mode First listen',
     ]);
-    for (const label of ['Reading', 'Word practice', 'First listen']) {
+    for (const label of ['Read quietly', 'Word practice', 'First listen']) {
       expect(button('accessibilityLabel', `Mode ${label}`).findAll(node => node.props.children === label).length).toBeGreaterThan(0);
     }
+    await act(async () => button('accessibilityLabel', 'Mode Read quietly').props.onPress());
+    expect(button('accessibilityLabel', 'Seek narration').props.disabled).toBe(true);
     await act(async () => button('accessibilityLabel', 'Mode Word practice').props.onPress());
     await tapWord('a1');
     expect(mockAudio.play.mock.calls.at(-1)![0].some(step => step.repetition?.kind === 'word')).toBe(true);

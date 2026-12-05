@@ -1,4 +1,4 @@
-import { wordKey, type PlaybackStep } from './model';
+import { wordClipSteps, wordKey } from './model';
 import type { ReaderWord, WordStatus } from './types';
 
 export interface WordLibraryText {
@@ -56,11 +56,7 @@ export function buildWordLibrary(
   });
 }
 
-export function wordPlayback(word: ReaderWord): PlaybackStep[] {
-  const clip = word.occurrence.learning?.clip;
-  return clip ? [{ asset: clip, channel: 'drill', startSample: 0, endSample: clip.frameCount,
-    occurrenceId: word.occurrence.id, narrationSample: word.occurrence.startSample }] : [];
-}
+export const wordPlayback = (word: ReaderWord) => wordClipSteps(word.occurrence);
 
 /** Keep occurrences distinct, including repeated spellings in the same text. */
 export function shuffleLibraryWords(words: ReaderWord[], random = Math.random): ReaderWord[] {
