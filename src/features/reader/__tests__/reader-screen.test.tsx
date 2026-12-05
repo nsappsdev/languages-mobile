@@ -1,9 +1,9 @@
 import React from 'react';
-import { Animated, Dimensions, StyleSheet } from 'react-native';
+import { Animated, Dimensions, Platform, ScrollView, StyleSheet } from 'react-native';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import type { AppSettings } from '@/src/types/domain';
 import { ReaderScreen } from '../reader-screen';
-import { DEFAULT_MODES, type PlaybackStep } from '../model';
+import { DEFAULT_MODES, readingTapSteps, type PlaybackStep } from '../model';
 import { saveReaderChange } from '../state-store';
 import { sentenceFixture } from '../testing/fixture';
 import type { ReaderResponse } from '../types';
@@ -44,6 +44,7 @@ const mockAudio = {
   pause: jest.fn(), stop: jest.fn(), resume: jest.fn(),
 };
 let renderer: ReactTestRenderer;
+const scrollTo = jest.fn();
 const button = (property: string, value: string) => renderer.root.findAll(node => node.props[property] === value && typeof node.props.onPress === 'function')[0];
 const tapWord = (id: string) => act(async () => {
   const word = button('testID', `reader-word-${id}`);
@@ -54,11 +55,167 @@ const refresh = () => act(async () => renderer.update(<ReaderScreen lessonId="te
 
 beforeEach(async () => {
   jest.useFakeTimers(); jest.clearAllMocks();
-  Object.assign(mockAudio, { playing: true, loading: false, sample: 100, occurrenceId: null, repetition: undefined });
+  Object.assign(mockAudio, { playing: true, loading: false, sample: 100, occurrenceId: null, repetition: undefined, canResume: false, error: null });
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   await act(async () => { renderer = create(<ReaderScreen lessonId="test-lesson" />); });
 });
-afterEach(async () => { await act(async () => renderer.unmount()); jest.useRealTimers(); });
+afterEach(async () => { await act(async () => renderer.unmount()); jest.restoreAllMocks(); jest.useRealTimers(); });
+
+it('follows the active word in the passage, pauses on user scroll, and resumes via an accessible floating control', async () => {
+  jest.spyOn(ScrollView.prototype, 'scrollTo').mockImplementation(scrollTo);
+  const scroll = renderer.root.findByProps({ testID: 'reader-scroll' });
+  // Synthetic layout events exercise the scroll offset without a physical device.
+  const layout = (id: string, y: number, height: number) => renderer.root.findByProps({ testID: id }).props.onLayout({ nativeEvent: { layout: { y, height } } });
+  await act(async () => {
+    layout('reader-scroll', 0, 300);
+    layout('reader-page', 20, 800);
+    layout('reader-passage', 200, 400);
+    layout('reader-word-cat2', 220, 40);
+    layout('reader-word-a1', 0, 40);
+  });
+  scrollTo.mockClear();
+  mockAudio.sample = 750;
+  await refresh();
+  expect(scrollTo).toHaveBeenLastCalledWith({ y: 310, animated: true });
+  await act(async () => scroll.props.onScrollBeginDrag());
+  expect(button('accessibilityLabel', 'Return to current').props.accessibilityRole).toBe('button');
+  mockAudio.sample = 50;
+  await refresh();
+  expect(scrollTo).toHaveBeenCalledTimes(1);
+  await act(async () => button('accessibilityLabel', 'Return to current').props.onPress());
+  expect(scrollTo).toHaveBeenCalledTimes(2);
+  expect(renderer.root.findAll(node => node.props.accessibilityLabel === 'Return to current')).toHaveLength(0);
+  mockAudio.playing = false;
+  await refresh();
+  mockAudio.sample = 750;
+  await refresh();
+  expect(scrollTo).toHaveBeenCalledTimes(2);
+});
+
+it('keeps Return available across pause and resumes following only after it is pressed', async () => {
+  jest.spyOn(ScrollView.prototype, 'scrollTo').mockImplementation(scrollTo);
+  const scroll = renderer.root.findByProps({ testID: 'reader-scroll' });
+  await act(async () => {
+    scroll.props.onLayout({ nativeEvent: { layout: { height: 300 } } });
+    renderer.root.findByProps({ testID: 'reader-page' }).props.onLayout({ nativeEvent: { layout: { y: 20 } } });
+    renderer.root.findByProps({ testID: 'reader-passage' }).props.onLayout({ nativeEvent: { layout: { y: 200 } } });
+    renderer.root.findByProps({ testID: 'reader-word-cat2' }).props.onLayout({ nativeEvent: { layout: { y: 220, height: 40 } } });
+    scroll.props.onScrollBeginDrag();
+  });
+  scrollTo.mockClear();
+  mockAudio.playing = false; mockAudio.sample = 750; await refresh();
+  expect(button('accessibilityLabel', 'Return to current')).toBeDefined();
+  mockAudio.playing = true; await refresh();
+  expect(scrollTo).not.toHaveBeenCalled();
+  await act(async () => button('accessibilityLabel', 'Return to current').props.onPress());
+  expect(scrollTo).toHaveBeenLastCalledWith({ y: 310, animated: true });
+});
+
+it('centers the current position when Return is pressed while paused', async () => {
+  jest.spyOn(ScrollView.prototype, 'scrollTo').mockImplementation(scrollTo);
+  const scroll = renderer.root.findByProps({ testID: 'reader-scroll' });
+  await act(async () => {
+    scroll.props.onLayout({ nativeEvent: { layout: { height: 300 } } });
+    renderer.root.findByProps({ testID: 'reader-page' }).props.onLayout({ nativeEvent: { layout: { y: 20 } } });
+    renderer.root.findByProps({ testID: 'reader-passage' }).props.onLayout({ nativeEvent: { layout: { y: 200 } } });
+    renderer.root.findByProps({ testID: 'reader-word-cat2' }).props.onLayout({ nativeEvent: { layout: { y: 220, height: 40 } } });
+    scroll.props.onScrollBeginDrag();
+  });
+  mockAudio.playing = false; mockAudio.sample = 750; await refresh();
+  scrollTo.mockClear();
+  await act(async () => button('accessibilityLabel', 'Return to current').props.onPress());
+  expect(scrollTo).toHaveBeenLastCalledWith({ y: 310, animated: true });
+});
+
+it('treats a web wheel gesture as manual scrolling without mistaking programmatic scroll for a gesture', async () => {
+  const original = Object.getOwnPropertyDescriptor(Platform, 'OS');
+  try {
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+    await refresh();
+    expect(renderer.root.findAll(node => node.props.accessibilityLabel === 'Return to current')).toHaveLength(0);
+    await act(async () => renderer.root.findByProps({ testID: 'reader-scroll-region' }).props.onWheel());
+    expect(button('accessibilityLabel', 'Return to current')).toBeDefined();
+  } finally {
+    if (original) Object.defineProperty(Platform, 'OS', original);
+  }
+});
+
+it('resets manual follow when advancing to the next text', async () => {
+  const original = mockResource.response;
+  try {
+    mockResource.response = { ...response, manifest: { ...response.manifest, texts: [sentenceFixture, { ...sentenceFixture, textReleaseId: 'release-b' }] } };
+    await refresh();
+    await act(async () => renderer.root.findByProps({ testID: 'reader-scroll' }).props.onScrollBeginDrag());
+    expect(button('accessibilityLabel', 'Return to current')).toBeDefined();
+    await act(async () => button('accessibilityLabel', 'Complete text').props.onPress());
+    expect(renderer.root.findAll(node => node.props.accessibilityLabel === 'Return to current')).toHaveLength(0);
+    expect(mockAudio.setSample).toHaveBeenLastCalledWith(0);
+  } finally { mockResource.response = original; }
+});
+
+it('reading disables main playback and plays only a contextual clip for unknown words or the containing sentence', async () => {
+  await act(async () => button('accessibilityLabel', 'Reading mode').props.onPress());
+  mockAudio.playing = false; await refresh();
+  jest.mocked(saveReaderChange).mockClear();
+  const mainPlay = renderer.root.findAll(node => node.props.accessibilityLabel === 'Play narration' && node.props.disabled === true)[0];
+  expect(mainPlay.props.disabled).toBe(true);
+  await act(async () => mainPlay.props.onPress?.());
+  expect(mockAudio.play).not.toHaveBeenCalled();
+  await tapWord('cat2');
+  expect(mockAudio.play.mock.calls.at(-1)?.[0]).toEqual([expect.objectContaining({ asset: sentenceFixture.occurrences[3].learning!.clip, startSample: 0, endSample: 350 })]);
+  await tapWord('cat1');
+  expect(mockAudio.play.mock.calls.at(-1)?.[0]).toEqual([expect.objectContaining({ asset: sentenceFixture.narration, startSample: 0, endSample: 400 })]);
+  await tapWord('a2');
+  expect(mockAudio.play.mock.calls.at(-1)?.[0]).toEqual([expect.objectContaining({ asset: sentenceFixture.narration, startSample: 500, endSample: 900 })]);
+  expect(saveReaderChange).not.toHaveBeenCalled();
+  expect(button('testID', 'reader-word-cat2').props.accessibilityState.selected).toBe(true);
+  mockAudio.sample = 750; await refresh();
+  expect(renderer.root.findAll(node => node.props.children === '0:01')).not.toHaveLength(0);
+  await act(async () => button('accessibilityLabel', 'Listening mode').props.onPress());
+  expect(mockAudio.setSample).toHaveBeenLastCalledWith(100);
+  expect(button('accessibilityLabel', 'Mode Listen')).toBeDefined();
+});
+
+it('reading taps remain contextual while paused/loading and missing sentence audio is harmless', async () => {
+  await act(async () => button('accessibilityLabel', 'Reading mode').props.onPress());
+  mockAudio.playing = false; mockAudio.loading = true; await refresh();
+  await tapWord('a1');
+  expect(mockAudio.play).toHaveBeenCalledTimes(1);
+  expect(mockAudio.play.mock.calls[0][0]).toHaveLength(1);
+  const original = mockResource.response;
+  try {
+    mockResource.response = { ...response, manifest: { ...response.manifest, texts: [{ ...sentenceFixture,
+      occurrences: sentenceFixture.occurrences.map(o => o.id === 'a1' ? { ...o, sentenceId: 'missing' } : o) }] } };
+    await refresh();
+    mockAudio.play.mockClear();
+    await tapWord('a1');
+    expect(mockAudio.play).not.toHaveBeenCalled();
+  } finally { mockResource.response = original; }
+});
+
+it('does not move the passage to follow contextual audio in reading mode', async () => {
+  jest.spyOn(ScrollView.prototype, 'scrollTo').mockImplementation(scrollTo);
+  await act(async () => button('accessibilityLabel', 'Reading mode').props.onPress());
+  await act(async () => {
+    renderer.root.findByProps({ testID: 'reader-scroll' }).props.onLayout({ nativeEvent: { layout: { height: 300 } } });
+    renderer.root.findByProps({ testID: 'reader-page' }).props.onLayout({ nativeEvent: { layout: { y: 20 } } });
+    renderer.root.findByProps({ testID: 'reader-passage' }).props.onLayout({ nativeEvent: { layout: { y: 200 } } });
+    renderer.root.findByProps({ testID: 'reader-word-cat2' }).props.onLayout({ nativeEvent: { layout: { y: 220, height: 40 } } });
+  });
+  scrollTo.mockClear();
+  mockAudio.sample = 750; await refresh();
+  expect(scrollTo).not.toHaveBeenCalled();
+});
+
+it('reading tap selects a sentence asset when narration is split and ignores unavailable recordings', () => {
+  const asset = { id: 'sentence-2', sha256: 'hash', mimeType: 'audio/wav', byteLength: 804, frameCount: 400, sampleRate: 100 };
+  const text = { ...sentenceFixture, narration: { kind: 'sentences' as const, frameCount: 1000, sampleRate: 100 },
+    narrationSource: 'SENTENCES' as const, sentences: sentenceFixture.sentences.map(s => s.id === 's2' ? { ...s, asset } : s) };
+  expect(readingTapSteps(text, text.occurrences[2], 'NEW')).toEqual([expect.objectContaining({ asset, startSample: 0, endSample: 400, timelineOffset: 500 })]);
+  expect(readingTapSteps(text, text.occurrences[0], 'NEW')).toEqual([]);
+  expect(readingTapSteps(text, { ...text.occurrences[3], learning: { ...text.occurrences[3].learning!, clip: { ...asset, frameCount: 0 } } }, 'LEARNING'))
+    .toEqual([expect.objectContaining({ asset, timelineOffset: 500 })]);
+});
 
 it('marks all unmarked lesson words once and keeps individual word controls working afterward', async () => {
   mockAudio.playing = false;
