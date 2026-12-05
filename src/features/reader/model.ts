@@ -95,7 +95,11 @@ export function readingTapSteps(text: ReaderText, occurrence: ReaderOccurrence, 
     startSample: sentence.startSample, endSample: sentence.endSample, narrationSample: sentence.startSample }] : [];
 }
 
-export function buildPlayback(text: ReaderText, mode: ReadingModeSettings, states: Record<string, WordStatus>, startSample = 0) {
+// Keep the server's existing settings key for the Reading button.
+export const READING_MODE_ID = 'deep_learning';
+
+export function buildPlayback(text: ReaderText, mode: ReadingModeSettings, states: Record<string, WordStatus>, startSample = 0): PlaybackStep[] {
+  if (mode.id === READING_MODE_ID) return [];
   const narration = (start: number, end: number): PlaybackStep[] => {
     if (end <= start) return [];
     if ('id' in text.narration) return [{ asset: text.narration, channel: 'narration', startSample: start, endSample: end, narrationSample: start }];
@@ -119,66 +123,38 @@ export function buildPlayback(text: ReaderText, mode: ReadingModeSettings, state
       index === 0 ? 0 : Math.min(o.startSample, text.occurrences[index - 1].endSample)),
   ]));
   const wordCount = Math.max(1, Math.min(20, mode.unknownWordRepetitions ?? 5));
-  const appendTeaching = (begin: number, end: number) => {
-    let cursor = begin;
-    for (const occurrence of unknown) {
-      if (occurrence.endSample <= cursor || occurrence.startSample >= end || occurrence.endSample > end) continue;
-      const wordStart = wordStarts.get(occurrence.id)!;
-      // Hear the complete word naturally before inserting its practice plays.
-      // Published clip bounds include speech tails beyond character timestamps.
-      // Resume at this same end boundary so context is neither skipped nor read
-      // a second time, and the following word's onset stays after the drill.
-      const handoff = Math.min(occurrence.learning!.cutEndSample,
-        sentenceRanges.get(occurrence.sentenceId)?.endSample ?? text.narration.frameCount);
-      if (cursor < handoff) steps.push(...narration(cursor, handoff));
-      // Sentence lessons replay the original occurrence, including its lead-in,
-      // even when an older publication contains separately generated word audio.
-      // This preserves the exact voice, emphasis and pronunciation heard in context.
-      for (let i = 0; i < wordCount; i++) {
-        const shared = 'id' in text.narration && occurrence.learning!.clipSource === 'VOCABULARY';
-        const source = shared ? [{ asset: occurrence.learning!.clip, startSample: 0, endSample: occurrence.learning!.clip.frameCount }]
-          : narration(wordStart, handoff);
-        steps.push(...source.map(step => ({ ...step, channel: 'drill' as const,
-          occurrenceId: occurrence.id, narrationSample: handoff,
-          repetition: { kind: 'word' as const, label: occurrence.text, index: i + 1, total: wordCount },
-          pauseBefore: i === 0,
-          pauseAfter: true })));
-      }
-      cursor = handoff;
-    }
-    if (cursor < end) steps.push(...narration(cursor, end));
-  };
-  if (mode.id === 'teaching') {
-    appendTeaching(startSample, text.narration.frameCount);
-    return steps;
-  }
   let cursor = startSample;
-  for (const [index, sentence] of text.sentences.entries()) {
-    const sentenceUnknown = unknown.filter(o => o.sentenceId === sentence.id);
-    const sentenceEnd = sentenceRanges.get(sentence.id)?.endSample
-      ?? Math.max(sentence.endSample, ...sentenceUnknown.map(o => o.learning!.cutEndSample));
-    if (sentenceEnd <= cursor) continue;
-    // Keep inter-sentence audio in the natural pass, including word onsets that
-    // precede their character timestamp.
-    appendTeaching(cursor, sentenceEnd);
-    if (sentenceUnknown.length >= (mode.repeatSentenceWhenUnknownCountAtLeast ?? 2)) {
-      const count = Math.max(1, Math.min(20, mode.sentenceRepetitions ?? 2));
-      // After word practice, replay the complete sentence normally, without
-      // multiplying its word drills or truncating replays at the resume point.
-      const firstWord = text.occurrences.find(o => o.sentenceId === sentence.id);
-      const sentenceStart = sentenceRanges.get(sentence.id)?.startSample
-        ?? (firstWord ? wordStarts.get(firstWord.id)! : sentence.startSample);
-      for (let i = 0; i < count; i++) steps.push(...narration(sentenceStart, sentenceEnd).map(step => ({ ...step, channel: 'drill' as const,
-        repetition: { kind: 'sentence' as const, label: `Sentence ${index + 1}`, index: i + 1, total: count } })));
+  for (const occurrence of unknown) {
+    if (occurrence.endSample <= cursor || occurrence.startSample >= text.narration.frameCount || occurrence.endSample > text.narration.frameCount) continue;
+    const wordStart = wordStarts.get(occurrence.id)!;
+    // Hear the complete word naturally before inserting its practice plays.
+    // Published clip bounds include speech tails beyond character timestamps.
+    // Resume at this same end boundary so context is neither skipped nor read
+    // a second time, and the following word's onset stays after the drill.
+    const handoff = Math.min(occurrence.learning!.cutEndSample,
+      sentenceRanges.get(occurrence.sentenceId)?.endSample ?? text.narration.frameCount);
+    if (cursor < handoff) steps.push(...narration(cursor, handoff));
+    // Sentence lessons replay the original occurrence, including its lead-in,
+    // even when an older publication contains separately generated word audio.
+    // This preserves the exact voice, emphasis and pronunciation heard in context.
+    for (let i = 0; i < wordCount; i++) {
+      const shared = 'id' in text.narration && occurrence.learning!.clipSource === 'VOCABULARY';
+      const source = shared ? [{ asset: occurrence.learning!.clip, startSample: 0, endSample: occurrence.learning!.clip.frameCount }]
+        : narration(wordStart, handoff);
+      steps.push(...source.map(step => ({ ...step, channel: 'drill' as const,
+        occurrenceId: occurrence.id, narrationSample: handoff,
+        repetition: { kind: 'word' as const, label: occurrence.text, index: i + 1, total: wordCount },
+        pauseBefore: i === 0,
+        pauseAfter: true })));
     }
-    cursor = sentenceEnd;
+    cursor = handoff;
   }
-  if (cursor < text.narration.frameCount) appendTeaching(cursor, text.narration.frameCount);
+  if (cursor < text.narration.frameCount) steps.push(...narration(cursor, text.narration.frameCount));
   return steps;
 }
 
 export const DEFAULT_MODES: ReadingModeSettings[] = [
   { id: 'introduction', displayName: 'Listen', enabled: true, order: 0 },
   { id: 'teaching', displayName: 'Practice', enabled: true, order: 1, unknownWordRepetitions: 5 },
-  { id: 'deep_learning', displayName: 'Deep learning', enabled: true, order: 2, unknownWordRepetitions: 5, repeatSentenceWhenUnknownCountAtLeast: 2, sentenceRepetitions: 2 },
+  { id: READING_MODE_ID, displayName: 'Reading', enabled: true, order: 2 },
 ];

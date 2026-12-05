@@ -22,9 +22,9 @@ The backend needs the reader publication, text-authoring and standalone-vocabula
 - Lessons list only explicitly published manifests; `/runner/[lessonId]` is the single reader.
 - Sentences retain punctuation and use real narration sample boundaries. New `narrationSource: "SENTENCES"` publications use full recorded sentence bounds for replay and drill handoffs; older publications retain their existing fallback. Selected occurrences open contextual meanings and saved vocabulary recordings.
 - **Mark all as unknown** selects all unmarked admin learning words and phrases across the lesson and adds them to Library. Existing learned words are preserved. Individual word controls work normally afterward; removed words are not automatically selected again. This bulk action requires a connection and syncs queued individual choices first.
-- Mode names, order and enabled state follow admin settings. The introduction mode plays narration; teaching repeats occurrences marked for practice; deep learning repeats sentences according to saved settings. There are no provider requests from mobile.
-- Translation pulses start with the first natural reading of an unknown word and repeat for vocabulary and sentence replays. Pausing and gaps between vocabulary recordings do not start new pulses.
-- Words are heard naturally in context first, followed by the configured number of extra practice plays. The configured pause applies after that natural occurrence, between every practice play, and before narration continues after the word. Deep learning runs that word drill once, then the configured full-sentence replays. A visible counter shows the active play/replay; pausing retains the exact track position.
+- The mode picker uses the order and enabled state from admin settings. Introduction plays continuous narration, Teaching repeats words marked for practice, and Reading uses the existing Deep Learning settings slot. In Reading, tap a word to hear its sentence or its saved unknown-word clip. These taps preserve narration progress, and continuous playback is disabled.
+- Translation pulses start with the first natural reading of an unknown word and repeat during vocabulary practice. Pausing and gaps between vocabulary recordings do not start new pulses.
+- Words are heard naturally in context first, followed by the configured number of extra practice plays. The configured pause applies after that natural occurrence, between every practice play, and before narration continues after the word. A visible counter shows the active practice play, and pausing retains the exact track position.
 - Words use text release and occurrence IDs, so equal spellings remain independent. Saved states are New, Learning, and Learned.
 - One playback controller owns a player for the prepared continuous track and cancels playback on mode changes, navigation, and backgrounding.
 - Asset downloads are authenticated. Cache identity includes API environment, user, publication, asset ID, and server content hash. Downloads check size and MIME type; native writes use a temporary file before promotion. Logout clears private audio caches. The client does not independently compute file hashes.
@@ -53,9 +53,8 @@ Existing `build:android:production`, `build:ios:production`, and EAS submit scri
 
 ## Smooth repetition playback
 
-Practice and Deep learning read each selected word in context before its extra
-repetitions, then continue after that word. Word selection, repetition counts and
-sentence-repeat rules stay the same. Playback prepares one continuous
+Practice reads each selected word in context before its extra repetitions, then
+continues after that word. Playback prepares one continuous
 PCM WAV locally from the authenticated publication assets. It plays once rather
 than stopping, seeking and starting a player for every word. The source narration,
 clips, immutable publications and persisted learning states remain unchanged.
@@ -72,9 +71,7 @@ canonical narration from the previous occurrence's end through the published
 clip's end, preserving the full onset even when character timestamps begin late.
 After the repeats, narration resumes at that same clip boundary, retaining the
 following word's lead-in without reading the selected word in context again.
-Deep learning includes that trailing word margin in its sentence replays and
-keeps the leading gap with a sentence's first word. Character
-timestamps remain unchanged for highlighting; Library audio clips remain unchanged.
+Highlighting uses the original character timestamps.
 
 Admin **Settings → Word repetition timing** controls `wordRepetitionPauseMs`
 (0–3000 ms). The 400 ms preset matches the approximate rhythm of the supplied

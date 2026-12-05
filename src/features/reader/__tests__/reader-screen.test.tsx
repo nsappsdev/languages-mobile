@@ -1,5 +1,5 @@
 import React from 'react';
-import { Animated, Dimensions, Platform, ScrollView, StyleSheet } from 'react-native';
+import { Animated, Dimensions, ScrollView, StyleSheet } from 'react-native';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import type { AppSettings } from '@/src/types/domain';
 import { ReaderScreen } from '../reader-screen';
@@ -30,7 +30,7 @@ const response: ReaderResponse = {
   progress: [],
 };
 const settings: AppSettings = {
-  id: 'settings', readingModes: DEFAULT_MODES,
+  id: 'settings', readingModes: DEFAULT_MODES.map(mode => mode.id === 'deep_learning' ? { ...mode, displayName: 'Deep Learning' } : mode),
   mainTextFontFamily: 'System', mainTextFontSize: 20,
   translationFontFamily: 'System', translationFontSize: 12, translationFontMinSize: 8, translationFontMaxSize: 12,
   translationLetterSpacingMin: -1, translationLetterSpacingMax: 0,
@@ -61,100 +61,91 @@ beforeEach(async () => {
 });
 afterEach(async () => { await act(async () => renderer.unmount()); jest.restoreAllMocks(); jest.useRealTimers(); });
 
-it('follows the active word in the passage, pauses on user scroll, and resumes via an accessible floating control', async () => {
-  jest.spyOn(ScrollView.prototype, 'scrollTo').mockImplementation(scrollTo);
-  const scroll = renderer.root.findByProps({ testID: 'reader-scroll' });
-  // Synthetic layout events exercise the scroll offset without a physical device.
+const layoutPassage = () => act(async () => {
   const layout = (id: string, y: number, height: number) => renderer.root.findByProps({ testID: id }).props.onLayout({ nativeEvent: { layout: { y, height } } });
-  await act(async () => {
-    layout('reader-scroll', 0, 300);
-    layout('reader-page', 20, 800);
-    layout('reader-passage', 200, 400);
-    layout('reader-word-cat2', 220, 40);
-    layout('reader-word-a1', 0, 40);
-  });
-  scrollTo.mockClear();
-  mockAudio.sample = 750;
-  await refresh();
-  expect(scrollTo).toHaveBeenLastCalledWith({ y: 310, animated: true });
-  await act(async () => scroll.props.onScrollBeginDrag());
-  expect(button('accessibilityLabel', 'Return to current').props.accessibilityRole).toBe('button');
-  mockAudio.sample = 50;
-  await refresh();
-  expect(scrollTo).toHaveBeenCalledTimes(1);
-  await act(async () => button('accessibilityLabel', 'Return to current').props.onPress());
-  expect(scrollTo).toHaveBeenCalledTimes(2);
-  expect(renderer.root.findAll(node => node.props.accessibilityLabel === 'Return to current')).toHaveLength(0);
-  mockAudio.playing = false;
-  await refresh();
-  mockAudio.sample = 750;
-  await refresh();
-  expect(scrollTo).toHaveBeenCalledTimes(2);
+  layout('reader-scroll', 0, 300);
+  layout('reader-page', 20, 800);
+  layout('reader-passage', 200, 400);
+  layout('reader-word-a1', 0, 40);
+  layout('reader-word-cat2', 220, 40);
 });
+const scrollPassage = (y: number) => act(async () => {
+  renderer.root.findByProps({ testID: 'reader-scroll' }).props.onScroll({ nativeEvent: { contentOffset: { y } } });
+});
+const returnUp = () => button('accessibilityLabel', 'Scroll up to current word');
+const returnDown = () => button('accessibilityLabel', 'Scroll down to current word');
 
-it('keeps Return available across pause and resumes following only after it is pressed', async () => {
+it('keeps the passage still through narration and repetitions, even after a manual return', async () => {
   jest.spyOn(ScrollView.prototype, 'scrollTo').mockImplementation(scrollTo);
-  const scroll = renderer.root.findByProps({ testID: 'reader-scroll' });
-  await act(async () => {
-    scroll.props.onLayout({ nativeEvent: { layout: { height: 300 } } });
-    renderer.root.findByProps({ testID: 'reader-page' }).props.onLayout({ nativeEvent: { layout: { y: 20 } } });
-    renderer.root.findByProps({ testID: 'reader-passage' }).props.onLayout({ nativeEvent: { layout: { y: 200 } } });
-    renderer.root.findByProps({ testID: 'reader-word-cat2' }).props.onLayout({ nativeEvent: { layout: { y: 220, height: 40 } } });
-    scroll.props.onScrollBeginDrag();
-  });
-  scrollTo.mockClear();
-  mockAudio.playing = false; mockAudio.sample = 750; await refresh();
-  expect(button('accessibilityLabel', 'Return to current')).toBeDefined();
-  mockAudio.playing = true; await refresh();
+  await layoutPassage();
+  mockAudio.sample = 750;
+  await refresh();
+  expect(returnDown()).toBeDefined();
   expect(scrollTo).not.toHaveBeenCalled();
-  await act(async () => button('accessibilityLabel', 'Return to current').props.onPress());
+  await act(async () => returnDown().props.onPress());
   expect(scrollTo).toHaveBeenLastCalledWith({ y: 310, animated: true });
+  await scrollPassage(310);
+  mockAudio.occurrenceId = 'a1';
+  mockAudio.repetition = { kind: 'word', label: 'A', index: 2, total: 5 };
+  await refresh();
+  expect(returnUp()).toBeDefined();
+  mockAudio.occurrenceId = null;
+  mockAudio.repetition = undefined;
+  await refresh();
+  expect(returnUp()).toBeUndefined();
+  expect(scrollTo).toHaveBeenCalledTimes(1);
 });
 
-it('centers the current position when Return is pressed while paused', async () => {
+it('points toward the current word and hides the arrow when the word is visible', async () => {
+  mockAudio.sample = 750;
+  await refresh();
+  await layoutPassage();
+  expect(returnDown().props.children.props.name).toBe('arrow-down');
+  const style = StyleSheet.flatten(returnDown().props.style);
+  expect(style).toMatchObject({ position: 'absolute', right: expect.any(Number), bottom: expect.any(Number) });
+  await scrollPassage(310);
+  expect(returnDown()).toBeUndefined();
+  expect(returnUp()).toBeUndefined();
+  await scrollPassage(500);
+  expect(returnUp().props.children.props.name).toBe('arrow-up');
+});
+
+it('returns to the current word on request while paused', async () => {
   jest.spyOn(ScrollView.prototype, 'scrollTo').mockImplementation(scrollTo);
-  const scroll = renderer.root.findByProps({ testID: 'reader-scroll' });
-  await act(async () => {
-    scroll.props.onLayout({ nativeEvent: { layout: { height: 300 } } });
-    renderer.root.findByProps({ testID: 'reader-page' }).props.onLayout({ nativeEvent: { layout: { y: 20 } } });
-    renderer.root.findByProps({ testID: 'reader-passage' }).props.onLayout({ nativeEvent: { layout: { y: 200 } } });
-    renderer.root.findByProps({ testID: 'reader-word-cat2' }).props.onLayout({ nativeEvent: { layout: { y: 220, height: 40 } } });
-    scroll.props.onScrollBeginDrag();
-  });
-  mockAudio.playing = false; mockAudio.sample = 750; await refresh();
-  scrollTo.mockClear();
-  await act(async () => button('accessibilityLabel', 'Return to current').props.onPress());
-  expect(scrollTo).toHaveBeenLastCalledWith({ y: 310, animated: true });
+  mockAudio.playing = false;
+  mockAudio.sample = 750;
+  await refresh();
+  await layoutPassage();
+  await scrollPassage(500);
+  expect(scrollTo).not.toHaveBeenCalled();
+  await act(async () => returnUp().props.onPress());
+  expect(scrollTo).toHaveBeenCalledWith({ y: 310, animated: true });
+  expect(mockAudio.play).not.toHaveBeenCalled();
 });
 
-it('treats a web wheel gesture as manual scrolling without mistaking programmatic scroll for a gesture', async () => {
-  const original = Object.getOwnPropertyDescriptor(Platform, 'OS');
-  try {
-    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
-    await refresh();
-    expect(renderer.root.findAll(node => node.props.accessibilityLabel === 'Return to current')).toHaveLength(0);
-    await act(async () => renderer.root.findByProps({ testID: 'reader-scroll-region' }).props.onWheel());
-    expect(button('accessibilityLabel', 'Return to current')).toBeDefined();
-  } finally {
-    if (original) Object.defineProperty(Platform, 'OS', original);
-  }
-});
-
-it('resets manual follow when advancing to the next text', async () => {
+it('clears the previous text position when advancing', async () => {
   const original = mockResource.response;
   try {
     mockResource.response = { ...response, manifest: { ...response.manifest, texts: [sentenceFixture, { ...sentenceFixture, textReleaseId: 'release-b' }] } };
     await refresh();
-    await act(async () => renderer.root.findByProps({ testID: 'reader-scroll' }).props.onScrollBeginDrag());
-    expect(button('accessibilityLabel', 'Return to current')).toBeDefined();
+    mockAudio.sample = 750;
+    await refresh();
+    await layoutPassage();
+    await scrollPassage(500);
+    expect(returnUp()).toBeDefined();
     await act(async () => button('accessibilityLabel', 'Complete text').props.onPress());
-    expect(renderer.root.findAll(node => node.props.accessibilityLabel === 'Return to current')).toHaveLength(0);
+    expect(returnUp()).toBeUndefined();
+    expect(returnDown()).toBeUndefined();
     expect(mockAudio.setSample).toHaveBeenLastCalledWith(0);
   } finally { mockResource.response = original; }
 });
 
 it('reading disables main playback and plays only a contextual clip for unknown words or the containing sentence', async () => {
-  await act(async () => button('accessibilityLabel', 'Reading mode').props.onPress());
+  await act(async () => button('accessibilityLabel', 'Mode Reading').props.onPress());
+  expect(button('accessibilityLabel', 'Mode Reading').props.accessibilityState.selected).toBe(true);
+  expect(button('accessibilityLabel', 'Mode Deep Learning')).toBeUndefined();
+  expect(button('accessibilityLabel', 'Listening mode')).toBeUndefined();
+  expect(button('accessibilityLabel', 'Mode Practice')).toBeDefined();
   mockAudio.playing = false; await refresh();
   jest.mocked(saveReaderChange).mockClear();
   const mainPlay = renderer.root.findAll(node => node.props.accessibilityLabel === 'Play narration' && node.props.disabled === true)[0];
@@ -171,13 +162,13 @@ it('reading disables main playback and plays only a contextual clip for unknown 
   expect(button('testID', 'reader-word-cat2').props.accessibilityState.selected).toBe(true);
   mockAudio.sample = 750; await refresh();
   expect(renderer.root.findAll(node => node.props.children === '0:01')).not.toHaveLength(0);
-  await act(async () => button('accessibilityLabel', 'Listening mode').props.onPress());
+  await act(async () => button('accessibilityLabel', 'Mode Listen').props.onPress());
   expect(mockAudio.setSample).toHaveBeenLastCalledWith(100);
-  expect(button('accessibilityLabel', 'Mode Listen')).toBeDefined();
+  expect(button('accessibilityLabel', 'Mode Listen').props.accessibilityState.selected).toBe(true);
 });
 
 it('reading taps remain contextual while paused/loading and missing sentence audio is harmless', async () => {
-  await act(async () => button('accessibilityLabel', 'Reading mode').props.onPress());
+  await act(async () => button('accessibilityLabel', 'Mode Reading').props.onPress());
   mockAudio.playing = false; mockAudio.loading = true; await refresh();
   await tapWord('a1');
   expect(mockAudio.play).toHaveBeenCalledTimes(1);
@@ -195,14 +186,8 @@ it('reading taps remain contextual while paused/loading and missing sentence aud
 
 it('does not move the passage to follow contextual audio in reading mode', async () => {
   jest.spyOn(ScrollView.prototype, 'scrollTo').mockImplementation(scrollTo);
-  await act(async () => button('accessibilityLabel', 'Reading mode').props.onPress());
-  await act(async () => {
-    renderer.root.findByProps({ testID: 'reader-scroll' }).props.onLayout({ nativeEvent: { layout: { height: 300 } } });
-    renderer.root.findByProps({ testID: 'reader-page' }).props.onLayout({ nativeEvent: { layout: { y: 20 } } });
-    renderer.root.findByProps({ testID: 'reader-passage' }).props.onLayout({ nativeEvent: { layout: { y: 200 } } });
-    renderer.root.findByProps({ testID: 'reader-word-cat2' }).props.onLayout({ nativeEvent: { layout: { y: 220, height: 40 } } });
-  });
-  scrollTo.mockClear();
+  await act(async () => button('accessibilityLabel', 'Mode Reading').props.onPress());
+  await layoutPassage();
   mockAudio.sample = 750; await refresh();
   expect(scrollTo).not.toHaveBeenCalled();
 });
@@ -245,7 +230,7 @@ it('leaves word choices unchanged when bulk selection fails', async () => {
   expect(renderer.root.findAll(node => node.props.accessibilityRole === 'alert').some(node => node.props.children === 'Please reconnect and try again.')).toBe(true);
 });
 
-it('shows the names and order saved by admin while retaining each mode behavior', async () => {
+it('preserves the admin mode order and uses Reading in the legacy Deep Learning slot', async () => {
   const original = mockResource.settings;
   try {
     mockResource.settings = { ...settings, readingModes: settings.readingModes.map((mode, index) => ({
@@ -255,10 +240,10 @@ it('shows the names and order saved by admin while retaining each mode behavior'
     const modes = renderer.root.findAll(node => typeof node.props.onPress === 'function'
       && node.props.accessibilityLabel?.startsWith('Mode '));
     expect(modes.map(node => node.props.accessibilityLabel)).toEqual([
-      'Mode Sentence practice', 'Mode Word practice', 'Mode First listen',
+      'Mode Reading', 'Mode Word practice', 'Mode First listen',
     ]);
-    for (const mode of mockResource.settings.readingModes) {
-      expect(button('accessibilityLabel', `Mode ${mode.displayName}`).findAll(node => node.props.children === mode.displayName).length).toBeGreaterThan(0);
+    for (const label of ['Reading', 'Word practice', 'First listen']) {
+      expect(button('accessibilityLabel', `Mode ${label}`).findAll(node => node.props.children === label).length).toBeGreaterThan(0);
     }
     await act(async () => button('accessibilityLabel', 'Mode Word practice').props.onPress());
     await tapWord('a1');
@@ -266,7 +251,7 @@ it('shows the names and order saved by admin while retaining each mode behavior'
   } finally { mockResource.settings = original; }
 });
 
-it.each(DEFAULT_MODES)('jumps forward and backward without changing vocabulary in $id mode', async mode => {
+it.each(DEFAULT_MODES.slice(0, 2))('jumps forward and backward without changing vocabulary in $id mode', async mode => {
   await act(async () => button('accessibilityLabel', `Mode ${mode.displayName}`).props.onPress());
   // A selected word late in the next sentence seeks to the sentence, not the word.
   await tapWord('cat2');
@@ -319,7 +304,7 @@ it('turns selected words green immediately while their save is still pending', a
   expect(color()).toBe(palette.ink);
 });
 
-it.each(DEFAULT_MODES)('pulses the translation on the first natural reading in $id mode', async mode => {
+it.each(DEFAULT_MODES.slice(0, 2))('pulses the translation on the first natural reading in $id mode', async mode => {
   const start = jest.fn();
   const animation = jest.spyOn(Animated, 'sequence').mockReturnValue({ start, stop: jest.fn(), reset: jest.fn() });
   try {
