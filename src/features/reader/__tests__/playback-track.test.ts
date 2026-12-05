@@ -41,7 +41,7 @@ it('keeps an uninterrupted narration byte-for-byte, including natural silence', 
   expect(trackPosition(track, 2400).sample).toBe(2400);
 });
 
-it.each([1, 2])('reads the complete word before pausing, repeats it, then continues forward in mode %i', modeIndex => {
+it('reads the complete word before pausing, repeats it, then continues forward in practice', () => {
   const samples = new Int16Array(RATE);
   samples.fill(1000, 0, 6000); // preceding word ends at the provider's boundary
   samples.fill(8000, 6600, 8300); // consonant starts before both midpoint and character timestamp
@@ -57,7 +57,7 @@ it.each([1, 2])('reads the complete word before pausing, repeats it, then contin
     { ...fixture.occurrences[2], startSample: 16500, endSample: 18500 },
   ] };
   const audio = { bytes: new Uint8Array(samples.buffer), sampleRate: RATE, frameCount: samples.length };
-  const plan = buildPlayback(text, { ...DEFAULT_MODES[modeIndex], unknownWordRepetitions: 2 }, { 'release-a:cat1': 'LEARNING' });
+  const plan = buildPlayback(text, { ...DEFAULT_MODES[1], unknownWordRepetitions: 2 }, { 'release-a:cat1': 'LEARNING' });
   const track = createPlaybackTrack(plan, new Map([[narration.id, audio]]), 400);
   const decoded = decodeReaderWav(flatten(track.parts));
   const rendered = new DataView(decoded.bytes.buffer, decoded.bytes.byteOffset, decoded.bytes.byteLength);

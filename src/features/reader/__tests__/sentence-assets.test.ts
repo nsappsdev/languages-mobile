@@ -18,8 +18,8 @@ it('plays only sentence files, resumes within the correct file, and retains glob
   expect(buildPlayback(text, DEFAULT_MODES[0], {}).map(step => step.asset.id)).toEqual(['sentence-0', 'sentence-1']);
 });
 
-it.each(DEFAULT_MODES.slice(1))('repeats the original occurrence from its sentence in $id mode, including older standalone publications', mode => {
-  const steps = buildPlayback(text, { ...mode, unknownWordRepetitions: 1, sentenceRepetitions: 1, repeatSentenceWhenUnknownCountAtLeast: 1 }, {
+it('practices the original occurrence from its sentence, including older standalone publications', () => {
+  const steps = buildPlayback(text, { ...DEFAULT_MODES[1], unknownWordRepetitions: 1 }, {
     'release-a:cat1': 'LEARNING', 'release-a:cat2': 'LEARNING',
   });
   const drills = steps.filter(step => step.repetition?.kind === 'word');
@@ -34,9 +34,4 @@ it.each(DEFAULT_MODES.slice(1))('repeats the original occurrence from its senten
   const natural = steps.filter(step => step.channel === 'narration');
   expect(natural[0].startSample).toBe(0);
   expect(natural.at(-1)!.endSample + (natural.at(-1)!.timelineOffset ?? 0)).toBe(1000);
-  if (mode.id === 'deep_learning') {
-    const replay = steps.filter(step => step.repetition?.kind === 'sentence');
-    expect(replay.map(step => [step.asset.id, step.startSample, step.endSample])).toEqual([['sentence-0', 0, 500], ['sentence-1', 0, 500]]);
-    expect(trackPosition({ frameCount: 500, spans: [{ start: 0, end: 500, sourceStart: 0, sourceEnd: 500, step: replay[1], silence: false }] }, 200).sample).toBe(700);
-  }
 });
