@@ -73,6 +73,15 @@ it('restarts the same word while it is playing and after it ends', async () => {
   expect(mockAudio.play).toHaveBeenCalledTimes(3);
 });
 
+it('lets a second tap retry the same word while its audio is loading', async () => {
+  await render();
+  await act(async () => button('Play word first').props.onPress());
+  mockAudio.loading = true; await refresh();
+  await act(async () => button('Loading word first').props.onPress());
+  expect(mockAudio.play).toHaveBeenCalledTimes(2);
+  expect(mockAudio.play.mock.calls[1]).toEqual(mockAudio.play.mock.calls[0]);
+});
+
 it('cancels preloading and resets order when switching texts', async () => {
   await render();
   await act(async () => button('Shuffle words').props.onPress());

@@ -156,9 +156,12 @@ it('reading disables main playback and plays only a contextual clip for unknown 
   await act(async () => mainPlay.props.onPress?.());
   expect(mockAudio.play).not.toHaveBeenCalled();
   await tapWord('cat2');
-  expect(mockAudio.play.mock.calls.at(-1)?.[0]).toEqual([expect.objectContaining({ asset: sentenceFixture.occurrences[3].learning!.clip, startSample: 0, endSample: 350 })]);
+  const unknownClip = mockAudio.play.mock.calls.at(-1);
+  expect(unknownClip?.[0]).toEqual([expect.objectContaining({ asset: sentenceFixture.occurrences[3].learning!.clip, startSample: 0, endSample: 350, preview: true })]);
+  await tapWord('cat2');
+  expect(mockAudio.play.mock.calls.at(-1)).toEqual(unknownClip);
   await tapWord('cat1');
-  expect(mockAudio.play.mock.calls.at(-1)?.[0]).toEqual([expect.objectContaining({ asset: sentenceFixture.narration, startSample: 0, endSample: 400 })]);
+  expect(mockAudio.play.mock.calls.at(-1)?.[0]).toEqual([expect.objectContaining({ asset: sentenceFixture.narration, startSample: 0, endSample: 400, preview: true })]);
   await tapWord('a2');
   expect(mockAudio.play.mock.calls.at(-1)?.[0]).toEqual([expect.objectContaining({ asset: sentenceFixture.narration, startSample: 500, endSample: 900 })]);
   expect(saveReaderChange).not.toHaveBeenCalled();
@@ -309,11 +312,31 @@ it('turns selected words green immediately while their save is still pending', a
   expect(color()).toBe(palette.ink);
 });
 
-it.each(DEFAULT_MODES.slice(0, 2))('pulses the translation on the first natural reading in $id mode', async mode => {
+it('highlights the spoken unknown word and its translation red in Listen without pulsing', async () => {
+  const animation = jest.spyOn(Animated, 'sequence');
+  const color = (id: string) => StyleSheet.flatten(renderer.root.findAll(node => node.props.testID === id)[0].props.style).color;
+  mockAudio.sample = 650;
+  await refresh();
+  expect(color('reader-word-text-cat2')).toBe(palette.primaryStrong);
+  expect(color('translation-cat2')).toBe(palette.primaryStrong);
+
+  mockAudio.sample = 700;
+  await refresh();
+  expect(color('reader-word-text-cat2')).toBe(palette.danger);
+  expect(color('translation-cat2')).toBe(palette.danger);
+  expect(animation).not.toHaveBeenCalled();
+
+  mockAudio.playing = false;
+  await refresh();
+  expect(color('reader-word-text-cat2')).toBe(palette.primaryStrong);
+  expect(color('translation-cat2')).toBe(palette.primaryStrong);
+});
+
+it('pulses the translation on the first natural reading in Practice', async () => {
   const start = jest.fn();
   const animation = jest.spyOn(Animated, 'sequence').mockReturnValue({ start, stop: jest.fn(), reset: jest.fn() });
   try {
-    await act(async () => button('accessibilityLabel', `Mode ${mode.displayName}`).props.onPress());
+    await act(async () => button('accessibilityLabel', 'Mode Practice').props.onPress());
     mockAudio.sample = 650;
     await refresh();
     expect(start).not.toHaveBeenCalled();
@@ -330,6 +353,7 @@ it('pulses on each word and sentence replay, with no new pulse in a gap or while
   const start = jest.fn();
   const animation = jest.spyOn(Animated, 'sequence').mockReturnValue({ start, stop: jest.fn(), reset: jest.fn() });
   try {
+    await act(async () => button('accessibilityLabel', 'Mode Practice').props.onPress());
     mockAudio.sample = 700;
     await refresh();
     expect(start).toHaveBeenCalledTimes(1);

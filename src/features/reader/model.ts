@@ -18,6 +18,7 @@ export interface PlaybackStep {
   repetition?: { kind: 'word' | 'sentence'; label: string; index: number; total: number };
   pauseBefore?: boolean;
   pauseAfter?: boolean;
+  preview?: true;
 }
 
 function splitOpeningMarks(gap: string, atStart = false): [string, string] {
@@ -70,7 +71,7 @@ export function wordClipSteps(occurrence: ReaderOccurrence): PlaybackStep[] {
   const clip = occurrence.learning?.clip;
   if (!clip?.id || clip.frameCount <= 0) return [];
   return [{ asset: clip, channel: 'drill', startSample: 0, endSample: clip.frameCount,
-    narrationSample: occurrence.startSample, occurrenceId: occurrence.id }];
+    narrationSample: occurrence.startSample, occurrenceId: occurrence.id, preview: true }];
 }
 
 /** A reading tap plays one published clip, never a repetition plan. */
@@ -82,10 +83,10 @@ export function readingTapSteps(text: ReaderText, occurrence: ReaderOccurrence, 
   if (text.narrationSource === 'SENTENCES' || !('id' in text.narration)) {
     return sentence.asset?.id && sentence.asset.frameCount > 0 ? [{ asset: sentence.asset, channel: 'narration', segmentId: sentence.id,
       startSample: 0, endSample: Math.min(sentence.asset.frameCount, sentence.endSample - sentence.startSample),
-      narrationSample: sentence.startSample, timelineOffset: sentence.startSample }] : [];
+      narrationSample: sentence.startSample, timelineOffset: sentence.startSample, preview: true }] : [];
   }
   return text.narration.frameCount >= sentence.endSample ? [{ asset: text.narration, channel: 'narration',
-    startSample: sentence.startSample, endSample: sentence.endSample, narrationSample: sentence.startSample }] : [];
+    startSample: sentence.startSample, endSample: sentence.endSample, narrationSample: sentence.startSample, preview: true }] : [];
 }
 
 // Keep the server's existing settings key for the Reading button.
