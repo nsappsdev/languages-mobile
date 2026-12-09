@@ -57,10 +57,12 @@ export function wavHeader(frameCount: number): Uint8Array {
   return bytes;
 }
 
-export function createPlaybackTrack(steps: PlaybackStep[], assets: ReadonlyMap<string, PcmAudio>, pauseMs: number, padEnd = false): PlaybackTrack {
+export function createPlaybackTrack(steps: PlaybackStep[], assets: ReadonlyMap<string, PcmAudio>, pauseMs: number,
+  padEnd = false, trimStart = false): PlaybackTrack {
   if (!Number.isFinite(pauseMs) || pauseMs < 0 || pauseMs > 3000) throw new Error('Repetition pause must be between 0 and 3000 ms');
   const gapFrames = Math.round(pauseMs * TRACK_SAMPLE_RATE / 1000);
-  const hasGap = (index: number) => index > 0 && !!(steps[index].pauseBefore || steps[index - 1].pauseAfter);
+  const hasGap = (index: number) => index > 0 && index < steps.length &&
+    !!(steps[index].pauseBefore || steps[index - 1].pauseAfter);
   const pad = Math.min(EDGE_PAD, Math.floor(gapFrames / 2));
   const prepared = steps.map((step, index) => {
     const audio = assets.get(step.asset.id);
@@ -70,9 +72,11 @@ export function createPlaybackTrack(steps: PlaybackStep[], assets: ReadonlyMap<s
         step.endSample <= step.startSample || step.endSample > audio.frameCount) throw new Error('Invalid playback range');
     const view = new DataView(audio.bytes.buffer, audio.bytes.byteOffset, audio.bytes.byteLength);
     let first = step.startSample, last = step.endSample;
+    const trimLeading = hasGap(index) || (index === 0 && trimStart);
+    const trimTrailing = hasGap(index + 1) || (index === steps.length - 1 && padEnd);
     // Examine real samples, never estimate speech timing from the text. Only
     // margins adjacent to an intentional practice pause may be shortened.
-    if (hasGap(index) || (index + 1 < steps.length && hasGap(index + 1))) {
+    if (trimLeading || trimTrailing) {
       let peak = 0;
       for (let frame = first; frame < last; frame++) peak = Math.max(peak, Math.abs(view.getInt16(frame * 2, true)));
       // A quiet recording must not be mistaken for an empty clip.
@@ -80,8 +84,10 @@ export function createPlaybackTrack(steps: PlaybackStep[], assets: ReadonlyMap<s
       while (first < last && Math.abs(view.getInt16(first * 2, true)) <= quiet) first++;
       while (last > first && Math.abs(view.getInt16((last - 1) * 2, true)) <= quiet) last--;
     }
-    const start = hasGap(index) ? Math.max(step.startSample, first - pad) : step.startSample;
-    const end = index + 1 < steps.length && hasGap(index + 1) ? Math.min(step.endSample, last + pad) : step.endSample;
+    // A split track gets its entire configured gap from the outgoing track.
+    const paddingBefore = index === 0 && trimStart ? 0 : pad;
+    const start = trimLeading ? Math.max(step.startSample, first - paddingBefore) : step.startSample;
+    const end = trimTrailing ? Math.min(step.endSample, last + pad) : step.endSample;
     return { step, audio, start, end: Math.max(start, end), leading: Math.max(0, first - start), trailing: Math.max(0, end - last) };
   });
   const parts: Uint8Array[] = [];
@@ -102,8 +108,10 @@ export function createPlaybackTrack(steps: PlaybackStep[], assets: ReadonlyMap<s
     }
     const start = frameCount;
     const source = item.audio.bytes.subarray(item.start * 2, item.end * 2);
-    const fadeIn = index > 0 && (hasGap(index) || prepared[index - 1].step.asset.id !== item.step.asset.id || prepared[index - 1].end !== item.start);
-    const fadeOut = index + 1 < prepared.length && (hasGap(index + 1) || prepared[index + 1].step.asset.id !== item.step.asset.id || item.end !== prepared[index + 1].start);
+    const fadeIn = index === 0 ? trimStart
+      : hasGap(index) || prepared[index - 1].step.asset.id !== item.step.asset.id || prepared[index - 1].end !== item.start;
+    const fadeOut = index === prepared.length - 1 ? padEnd
+      : hasGap(index + 1) || prepared[index + 1].step.asset.id !== item.step.asset.id || item.end !== prepared[index + 1].start;
     const ramp = Math.min(FADE_FRAMES, Math.floor(source.length / 4));
     const edge = (bytes: Uint8Array, incoming: boolean) => {
       const result = bytes.slice();

@@ -62,16 +62,15 @@ it('opens in text order, prepares only this text, and resets revealed meanings w
   expect(order()).toEqual(['Play word first', 'Play word later']);
 });
 
-it('keeps Stop available after startup resolves and allows replay when the clip ends', async () => {
+it('restarts the same word while it is playing and after it ends', async () => {
   await render();
   await act(async () => button('Play word first').props.onPress());
   mockAudio.playing = true; await refresh();
-  expect(button('Stop word first')).toBeDefined();
-  await act(async () => button('Stop word first').props.onPress());
-  expect(mockAudio.stop).toHaveBeenCalled();
+  await act(async () => button('Replay word first').props.onPress());
+  expect(mockAudio.play).toHaveBeenCalledTimes(2);
   mockAudio.playing = false; await refresh();
   await act(async () => button('Play word first').props.onPress());
-  expect(mockAudio.play).toHaveBeenCalledTimes(2);
+  expect(mockAudio.play).toHaveBeenCalledTimes(3);
 });
 
 it('cancels preloading and resets order when switching texts', async () => {

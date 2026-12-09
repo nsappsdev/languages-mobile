@@ -71,11 +71,7 @@ export function WordsScreen() {
 
   const playWord = (word: ReaderWord) => {
     const key = wordKey(word.textReleaseId, word.occurrence.id);
-    if (requestedWord === key && (audio.playing || audio.loading)) {
-      audio.stop();
-      setRequestedWord(null);
-      return;
-    }
+    if (requestedWord === key && audio.loading) return;
     const steps = wordPlayback(word);
     if (!steps.length) return;
 
@@ -140,7 +136,7 @@ export function WordsScreen() {
                       key={key}
                       style={[styles.wordRow, index === displayedWords.length - 1 && styles.lastWordRow]}>
                       <Pressable
-                        accessibilityLabel={`${isLoading ? 'Cancel loading' : isPlaying ? 'Stop' : 'Play'} word ${word.occurrence.text}`}
+                        accessibilityLabel={`${isLoading ? 'Loading' : isPlaying ? 'Replay' : 'Play'} word ${word.occurrence.text}`}
                         accessibilityRole="button"
                         disabled={!word.occurrence.learning?.clip}
                         onPress={() => playWord(word)}

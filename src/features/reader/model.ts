@@ -109,6 +109,7 @@ export function buildPlayback(text: ReaderText, mode: ReadingModeSettings, state
   const unknown = text.occurrences.filter(o => o.learning && states[wordKey(text.textReleaseId, o.id)] === 'LEARNING');
   const sentenceRanges = new Map(text.narrationSource === 'SENTENCES'
     ? text.sentences.map(sentence => [sentence.id, sentence]) : []);
+  const lastWordBySentence = new Map(text.occurrences.map(o => [o.sentenceId, o.id]));
   // Character starts can land inside the first consonant. Keep the preceding
   // gap in isolated replays so the word's onset is not clipped.
   const wordStarts = new Map(text.occurrences.map((o, index) => [o.id,
@@ -124,8 +125,13 @@ export function buildPlayback(text: ReaderText, mode: ReadingModeSettings, state
     // Published clip bounds include speech tails beyond character timestamps.
     // Resume at this same end boundary so context is neither skipped nor read
     // a second time, and the following word's onset stays after the drill.
-    const handoff = Math.min(occurrence.learning!.cutEndSample,
-      sentenceRanges.get(occurrence.sentenceId)?.endSample ?? text.narration.frameCount);
+    const sentence = sentenceRanges.get(occurrence.sentenceId);
+    const wordEnd = Math.min(occurrence.learning!.cutEndSample, sentence?.endSample ?? text.narration.frameCount);
+    // Finish the sentence's natural tail before drilling its last word.
+    // The drill keeps its original cut, and the next track can trim its lead-in.
+    const handoff = sentence && lastWordBySentence.get(sentence.id) === occurrence.id
+      ? sentence.endSample
+      : wordEnd;
     if (cursor < handoff) steps.push(...narration(cursor, handoff));
     // Sentence lessons replay the original occurrence, including its lead-in,
     // even when an older publication contains separately generated word audio.
@@ -133,7 +139,7 @@ export function buildPlayback(text: ReaderText, mode: ReadingModeSettings, state
     for (let i = 0; i < wordCount; i++) {
       const shared = 'id' in text.narration && occurrence.learning!.clipSource === 'VOCABULARY';
       const source = shared ? [{ asset: occurrence.learning!.clip, startSample: 0, endSample: occurrence.learning!.clip.frameCount }]
-        : narration(wordStart, handoff);
+        : narration(wordStart, wordEnd);
       steps.push(...source.map(step => ({ ...step, channel: 'drill' as const,
         occurrenceId: occurrence.id, narrationSample: handoff,
         repetition: { kind: 'word' as const, label: occurrence.text, index: i + 1, total: wordCount },

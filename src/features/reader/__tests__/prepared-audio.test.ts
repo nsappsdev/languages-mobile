@@ -1,6 +1,6 @@
 import { prepareAudio } from '../prepared-audio';
 import { decodeReaderWav, wavHeader, TRACK_SAMPLE_RATE } from '../playback-track';
-import { readerAudio } from '../asset-cache';
+import { retainReaderAudio } from '../asset-cache';
 import type { PlaybackStep } from '../model';
 
 let mockOS = 'android';
@@ -8,8 +8,9 @@ let mockTruncate = false;
 let mockThrowWrite = false;
 const mockFiles = new Map<string, Uint8Array>();
 const mockClosed: string[] = [];
+const mockRelease = jest.fn();
 jest.mock('react-native', () => ({ Platform: { get OS() { return mockOS; } } }));
-jest.mock('../asset-cache', () => ({ readerAudio: jest.fn() }));
+jest.mock('../asset-cache', () => ({ retainReaderAudio: jest.fn() }));
 jest.mock('expo-file-system/legacy', () => ({ cacheDirectory: 'file:///cache/', makeDirectoryAsync: jest.fn(async () => undefined) }));
 jest.mock('expo-file-system', () => ({ File: class {
   uri: string;
@@ -36,7 +37,17 @@ const steps: PlaybackStep[] = [1, 2].map(index => ({ asset, channel: 'drill', st
 beforeEach(() => {
   mockOS = 'android'; mockTruncate = false; mockThrowWrite = false; mockFiles.clear(); mockClosed.length = 0;
   mockFiles.set('file:///original.wav', bytes);
-  jest.mocked(readerAudio).mockResolvedValue('file:///original.wav');
+  mockRelease.mockClear();
+  jest.mocked(retainReaderAudio).mockResolvedValue({ uri: 'file:///original.wav', release: mockRelease });
+});
+
+it('keeps a full single clip on the original cached file until the player is disposed', async () => {
+  const track = await prepareAudio([steps[0]], 0, 'token', 'user', 'publication', new AbortController().signal);
+  expect(track.uri).toBe('file:///original.wav');
+  expect([...mockFiles.keys()]).toEqual(['file:///original.wav']);
+  expect(mockRelease).not.toHaveBeenCalled();
+  track.dispose();
+  expect(mockRelease).toHaveBeenCalledTimes(1);
 });
 
 it('writes a valid continuous native WAV, verifies its size and cleans up only that temporary file', async () => {
@@ -57,7 +68,9 @@ it.each(['truncated', 'write failure'])('removes partial output after %s', async
 
 it('cancels before writing if a pending authenticated source read finishes late', async () => {
   const controller = new AbortController();
-  jest.mocked(readerAudio).mockImplementationOnce(async () => { controller.abort(); return 'file:///original.wav'; });
+  jest.mocked(retainReaderAudio).mockImplementationOnce(async () => {
+    controller.abort(); return { uri: 'file:///original.wav', release: mockRelease };
+  });
   await expect(prepareAudio(steps, 400, 't', 'u', 'p', controller.signal)).rejects.toThrow('cancelled');
   expect([...mockFiles.keys()]).toEqual(['file:///original.wav']);
 });

@@ -31,6 +31,19 @@ it('keeps the requested pause when a repeated word ends a sentence', () => {
   expect(padded.frameCount - plain.frameCount).toBe(9600);
   expect(padded.spans.at(-1)?.silence).toBe(true);
 });
+it.each([0, 400, 700])('keeps the inter-sentence gap at %i ms after a final-word repeat', pause => {
+  const samples = new Int16Array(asset.frameCount);
+  samples.fill(2000, 1200, 10800);
+  const data = new Map([[asset.id, { bytes: new Uint8Array(samples.buffer), frameCount: samples.length, sampleRate: TRACK_SAMPLE_RATE }]]);
+  const next = { ...natural, segmentId: 's2', timelineOffset: 12000, narrationSample: 12000 };
+  const segments = playbackSegments([natural, word, next]);
+  const [outgoing, incoming] = segments.map(segment =>
+    createPlaybackTrack(segment.steps, data, pause, segment.padEnd, segment.trimStart));
+  const repeat = outgoing.spans.find(span => span.step === word && !span.silence)!;
+  const speechEnd = repeat.start + 10800 - repeat.sourceStart;
+  const incomingSpeechStart = incoming.spans[0].start + 1200 - incoming.spans[0].sourceStart;
+  expect(outgoing.frameCount - speechEnd + incomingSpeechStart).toBe(pause * 24);
+});
 it('invalidates prepared segments for settings, source audio, or learning selection changes', () => {
   const segment = playbackSegments([natural, word, rest])[0];
   const key = segmentKey(segment, 400, 'pub');

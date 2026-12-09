@@ -9,6 +9,7 @@ import { clearBrowserAudio, readBrowserAudio, saveBrowserAudio } from './browser
 const assets = new Map<string, Promise<string>>();
 const objectUrls = new Set<string>();
 const memorySizes = new Map<string, { bytes: number; uri: string }>();
+const retained = new Map<string, number>();
 const MAX_MEMORY_BYTES = 96 * 1024 * 1024;
 const MAX_DISK_BYTES = 256 * 1024 * 1024;
 let maintenance: Promise<unknown> = Promise.resolve();
@@ -25,6 +26,7 @@ export async function clearReaderAudio() {
   epoch++;
   assets.clear();
   memorySizes.clear();
+  retained.clear();
   for (const url of objectUrls) URL.revokeObjectURL(url);
   objectUrls.clear();
   await clearBrowserAudio();
@@ -32,13 +34,35 @@ export async function clearReaderAudio() {
   if (Platform.OS !== 'web' && root) await FileSystem.deleteAsync(root, { idempotent: true });
 }
 
-function remember(key: string, uri: string, bytes: number) {
-  memorySizes.delete(key); memorySizes.set(key, { uri, bytes });
+function trimMemory() {
   let total = [...memorySizes.values()].reduce((sum, item) => sum + item.bytes, 0);
   for (const [oldKey, item] of memorySizes) {
     if (total <= MAX_MEMORY_BYTES || memorySizes.size <= 3) break;
+    if (retained.has(oldKey)) continue;
     assets.delete(oldKey); memorySizes.delete(oldKey); total -= item.bytes;
     if (item.uri.startsWith('blob:')) { URL.revokeObjectURL(item.uri); objectUrls.delete(item.uri); }
+  }
+}
+
+export async function retainReaderAudio(token: string, userId: string, publicationId: string, asset: ReaderAsset) {
+  const key = assetCacheKey(userId, publicationId, asset);
+  const generation = epoch;
+  retained.set(key, (retained.get(key) ?? 0) + 1);
+  let released = false;
+  const release = () => {
+    if (released || generation !== epoch) return;
+    released = true;
+    const remaining = (retained.get(key) ?? 1) - 1;
+    if (remaining) retained.set(key, remaining); else retained.delete(key);
+    trimMemory();
+  };
+  try {
+    const uri = await readerAudio(token, userId, publicationId, asset);
+    if (generation !== epoch) throw new Error('Session changed');
+    return { uri, release };
+  } catch (error) {
+    release();
+    throw error;
   }
 }
 
@@ -116,8 +140,12 @@ export async function readerAudio(token: string, userId: string, publicationId: 
   const promise = load().then(uri => {
     if (generation !== epoch) throw new Error('Session changed');
     if (__DEV__) console.info('[reader-audio] source', JSON.stringify({ assetId: asset.id, cache: origin, elapsedMs: Date.now() - began, bytes: asset.byteLength }));
-    remember(key, uri, asset.byteLength); trimDisk(generation); return uri;
-  }).catch(error => { assets.delete(key); throw error; });
+    memorySizes.set(key, { uri, bytes: asset.byteLength });
+    trimMemory(); trimDisk(generation); return uri;
+  }).catch(error => {
+    if (assets.get(key) === promise) assets.delete(key);
+    throw error;
+  });
   assets.set(key, promise);
   return promise;
 }
