@@ -1,15 +1,30 @@
 import { SentencePlayback, initialPlaybackState, type PlaybackState } from '../sentence-playback';
 import { prepareAudio, type PreparedAudio } from '../prepared-audio';
-import type { PlaybackStep } from '../model';
-import { createAudioPlaylist } from 'expo-audio';
+import { readingTapSteps, wordClipSteps, type PlaybackStep } from '../model';
+import { sentenceFixture } from '../testing/fixture';
+import { createAudioPlayer, createAudioPlaylist } from 'expo-audio';
 import { Platform } from 'react-native';
 
 jest.mock('../prepared-audio', () => ({ prepareAudio: jest.fn() }));
-jest.mock('expo-audio', () => ({ createAudioPlaylist: jest.fn((options: { sources: { uri: string }[] }) => {
-  const playlist = new MockPlaylist(options.sources); mockPlayers.push(playlist); return playlist;
-}), setAudioModeAsync: jest.fn(async () => undefined) }));
+jest.mock('expo-audio', () => ({
+  createAudioPlaylist: jest.fn((options: { sources: { uri: string }[] }) => {
+    const playlist = new MockPlaylist(options.sources); mockPlayers.push(playlist); return playlist;
+  }),
+  createAudioPlayer: jest.fn((source: { uri: string }) => {
+    const clip = new MockPlaylist([source]); mockClips.push(clip);
+    return {
+      get currentTime() { return clip.currentTime; },
+      get duration() { return clip.duration; },
+      get isLoaded() { return clip.isLoaded; },
+      play: clip.play, pause: clip.pause, seekTo: clip.seekTo,
+      addListener: clip.addListener, remove: clip.destroy,
+    };
+  }),
+  setAudioModeAsync: jest.fn(async () => undefined),
+}));
 const mockTracks = new Map<string, PreparedAudio>();
 const mockPlayers: MockPlaylist[] = [];
+const mockClips: MockPlaylist[] = [];
 let mockSeekDelay = 0;
 class MockPlaylist {
   currentIndex = 0; currentTime = 0; isLoaded = true; playing = false; destroyed = false;
@@ -66,7 +81,7 @@ function prepared(input: PlaybackStep[], pause = 0, padEnd = false) {
 const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
 let engine: SentencePlayback, state: PlaybackState;
 beforeEach(() => {
-  jest.useFakeTimers(); jest.setSystemTime(0); jest.clearAllMocks(); mockTracks.clear(); mockPlayers.length = 0; mockSeekDelay = 0;
+  jest.useFakeTimers(); jest.setSystemTime(0); jest.clearAllMocks(); mockTracks.clear(); mockPlayers.length = 0; mockClips.length = 0; mockSeekDelay = 0;
   state = { ...initialPlaybackState };
   engine = new SentencePlayback('token', 'user', next => { state = next; });
   jest.mocked(prepareAudio).mockImplementation(async (input, pause, _token, _user, _pub, _signal, pad) => prepared(input, pause, pad));
@@ -97,27 +112,50 @@ it('preserves completed progress when the native queue clears its final item', a
   mockPlayers[0].emit({ didJustFinish: true });
   expect(state.playing).toBe(false); expect(state.sample).toBe(1000);
 });
-it('replays the same finished clip from its start using the original player and preparation', async () => {
-  const clip = [{ ...drills()[0], repetition: undefined, pauseBefore: false, pauseAfter: false }];
+it('rewinds the loaded word clip on finish and replays immediately on repeated taps', async () => {
+  const clip = wordClipSteps(sentenceFixture.occurrences[3]);
   await engine.play(clip, 0, 'pub');
-  await jest.advanceTimersByTimeAsync(140);
-  expect(state.playing).toBe(false);
-  await engine.play(clip, 0, 'pub');
-  expect(mockPlayers[0].seekTo).toHaveBeenCalledWith(0);
-  expect(mockPlayers[0].play).toHaveBeenCalledTimes(2);
-  expect(state.playing).toBe(true);
-  expect(createAudioPlaylist).toHaveBeenCalledTimes(1);
+  const player = mockClips[0];
+  for (let replay = 1; replay <= 3; replay++) {
+    await jest.advanceTimersByTimeAsync(400);
+    expect(state.playing).toBe(false);
+    expect(player.seekTo).toHaveBeenLastCalledWith(0, 0, 0);
+    const playing = engine.play(clip, 0, 'pub');
+    expect(player.play).toHaveBeenCalledTimes(replay + 1);
+    expect(state.loading).toBe(false);
+    await playing;
+  }
+  expect(createAudioPlaylist).not.toHaveBeenCalled();
+  expect(createAudioPlayer).toHaveBeenCalledTimes(1);
   expect(prepareAudio).toHaveBeenCalledTimes(1);
+});
+it.each(['unknown word', 'sentence'] as const)('replays a Reading %s when Android reports the finished clip as unloaded', async (kind) => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'android');
+  try {
+    const clip = readingTapSteps(sentenceFixture, sentenceFixture.occurrences[3], kind === 'unknown word' ? 'LEARNING' : 'NEW');
+    await engine.play(clip, 0, 'pub');
+    const player = mockClips[0];
+    player.duration = mockTracks.get(player.sources[0].uri)!.frameCount / 1000;
+    player.currentTime = player.duration;
+    player.isLoaded = false;
+    player.emit({ didJustFinish: true });
+    expect(player.currentTime).toBe(0);
+    const replay = engine.play(clip, 0, 'pub');
+    expect(player.play).toHaveBeenCalledTimes(2);
+    expect(state.loading).toBe(false);
+    await replay;
+    expect(prepareAudio).toHaveBeenCalledTimes(1);
+  } finally { platform.restore(); }
 });
 it('starts a cached web replay immediately when the duration is known but the loaded flag is stale', async () => {
   const platform = jest.replaceProperty(Platform, 'OS', 'web');
   try {
-    const clip = [{ ...drills()[0], repetition: undefined, pauseBefore: false, pauseAfter: false }];
+    const clip = steps(1);
     await engine.play(clip, 0, 'pub');
-    await jest.advanceTimersByTimeAsync(140);
+    await jest.advanceTimersByTimeAsync(1100);
     const player = mockPlayers[0];
     player.isLoaded = false;
-    player.duration = 0.1;
+    player.duration = 1;
     const replay = engine.play(clip, 0, 'pub');
     expect(player.play).toHaveBeenCalledTimes(2);
     await replay;

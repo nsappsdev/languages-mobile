@@ -45,10 +45,11 @@ function ReadingWorkspace({ response, settings, fontNotice }: { response: Reader
   }, [settings.readingModes]);
   const [mode, setMode] = useState<ReadingModeSettings>(() => availableModes[0]);
   const reading = mode.id === READING_MODE_ID;
+  const listening = mode.id === 'introduction';
   const audio = usePlayback(token ?? '', user?.id ?? '', response.publicationId);
   const tokenized = useMemo(() => textTokens(text), [text]);
   const activeId = audio.occurrenceId ?? activeOccurrence(text, audio.sample);
-  const pulseOccurrenceId = audio.playing
+  const highlightedOccurrenceId = audio.playing
     ? audio.repetition?.kind === 'word' ? audio.occurrenceId : activeId
     : null;
   const pulseKey = audio.repetition ? `${audio.repetition.kind}:${audio.repetition.index}:${audio.repetition.total}` : 'narration';
@@ -215,11 +216,14 @@ function ReadingWorkspace({ response, settings, fontNotice }: { response: Reader
             const { occurrence } = token;
             const status = states[wordKey(text.textReleaseId, occurrence.id)];
             const hasUnknownClip = status === 'LEARNING' && occurrence.learning && occurrence.learning.clip.frameCount > 0;
+            const highlighted = highlightedOccurrenceId === occurrence.id;
             return (
               <Fragment key={occurrence.id}>
                 <ReaderWordToken {...token} suffix={trailing}
                   status={status} active={occurrence.id === activeId && audio.playing}
-                  disabled={finishing || activating} pulseKey={pulseOccurrenceId === occurrence.id ? pulseKey : null}
+                  disabled={finishing || activating}
+                  listeningHighlight={listening && highlighted}
+                  pulseKey={!listening && highlighted ? pulseKey : null}
                   settings={settings} onToggle={toggleUnknown}
                   audioHint={reading ? hasUnknownClip ? 'play unknown-word clip' : 'play sentence' : 'jump to sentence'}
                   onLayout={layoutWord}
@@ -273,7 +277,7 @@ function passageType(settings: AppSettings) {
   };
 }
 
-const ReaderWordToken = memo(function ReaderWordToken({ occurrence, word, leading, suffix, status, active, disabled, pulseKey, settings, onToggle, onSeek, onLayout, audioHint }: {
+const ReaderWordToken = memo(function ReaderWordToken({ occurrence, word, leading, suffix, status, active, disabled, listeningHighlight, pulseKey, settings, onToggle, onSeek, onLayout, audioHint }: {
   occurrence: ReaderOccurrence;
   word: string;
   leading: string;
@@ -281,6 +285,7 @@ const ReaderWordToken = memo(function ReaderWordToken({ occurrence, word, leadin
   status: WordStatus | undefined;
   active: boolean;
   disabled: boolean;
+  listeningHighlight: boolean;
   pulseKey: string | null;
   settings: AppSettings;
   onToggle: (occurrence: ReaderOccurrence) => void;
@@ -297,6 +302,7 @@ const ReaderWordToken = memo(function ReaderWordToken({ occurrence, word, leadin
   const {fontScale,width:screenWidth}=useWindowDimensions();
   const [translationMeasurement,setTranslationMeasurement]=useState<{key:string;width:number}|null>(null);
   const unknown = status === 'LEARNING';
+  const listeningUnknown = unknown && listeningHighlight;
   const availableTranslation = meaning(occurrence).trim();
   const translation = unknown ? availableTranslation : '';
   const translationMaxSize = settings.translationFontMaxSize ?? settings.translationFontSize;
@@ -381,7 +387,7 @@ const ReaderWordToken = memo(function ReaderWordToken({ occurrence, word, leadin
           style={[styles.tokenTranslation, styles.missingTranslation, { fontSize: Math.max(12, fittedTranslation.fontSize), height: translationLineHeight,
             lineHeight: translationLineHeight/fontScale, opacity: missingOpacity, transform: [{ scale: missingScale }], width: fittedTranslation.containerWidth }]}>∅</Animated.Text>
           : translation ? <Animated.Text testID={`translation-${occurrence.id}`} accessibilityLiveRegion="polite" numberOfLines={1}
-          style={[styles.tokenTranslation, { fontFamily: translationFontFamily, fontSize: fittedTranslation.fontSize,
+          style={[styles.tokenTranslation, listeningUnknown && styles.listeningUnknown, { fontFamily: translationFontFamily, fontSize: fittedTranslation.fontSize,
             minHeight: translationLineHeight, letterSpacing: fittedTranslation.letterSpacing, lineHeight: translationLineHeight/fontScale,
             fontWeight:settings.translationFontId?'normal':'700',includeFontPadding:true,
             transform: [{ scale }], width: translationWidth }]}>{translation}</Animated.Text> : null}
@@ -389,7 +395,7 @@ const ReaderWordToken = memo(function ReaderWordToken({ occurrence, word, leadin
       <Text testID={`reader-word-text-${occurrence.id}`} onLayout={event => {
         const width = Math.ceil(event.nativeEvent.layout.width);
         setWordWidth(previous => previous === width ? previous : width);
-      }} style={[styles.passage, passageType(settings), unknown && styles.unknownWord, active && styles.currentWord]}>{word}</Text>
+      }} style={[styles.passage, passageType(settings), unknown && styles.unknownWord, active && styles.currentWord, listeningUnknown && styles.listeningUnknown]}>{word}</Text>
     </View>
     {suffix ? <Text onLayout={event => measurePunctuation('suffix', event)} style={[styles.passage, passageType(settings)]}>{suffix}</Text> : null}
   </View>;
@@ -428,6 +434,7 @@ const styles = StyleSheet.create({
   passage: { color: palette.ink, fontSize: 27, lineHeight: 44 },
   unknownWord: { color: palette.primaryStrong },
   currentWord: { backgroundColor: palette.primarySoft, color: palette.primaryStrong },
+  listeningUnknown: { color: palette.danger },
   dock: { paddingHorizontal: layout.phoneGutter, paddingTop: spacing[3], paddingBottom: spacing[3], borderTopWidth: 1, borderTopColor: palette.border, backgroundColor: palette.surface, width: '100%', maxWidth: layout.tabletMaxWidth, alignSelf: 'center', gap: spacing[1] },
   modeRow: { flexDirection: 'row', backgroundColor: palette.surfaceSubtle, padding: spacing[1], borderRadius: radii.lg },
   mode: { flex: 1, minHeight: controlSize.standard, alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing[1], paddingVertical: spacing[2], borderRadius: radii.md, borderWidth: 1, borderColor: 'transparent' },

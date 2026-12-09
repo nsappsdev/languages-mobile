@@ -71,7 +71,6 @@ export function WordsScreen() {
 
   const playWord = (word: ReaderWord) => {
     const key = wordKey(word.textReleaseId, word.occurrence.id);
-    if (requestedWord === key && audio.loading) return;
     const steps = wordPlayback(word);
     if (!steps.length) return;
 
