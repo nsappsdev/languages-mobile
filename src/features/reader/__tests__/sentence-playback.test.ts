@@ -2,6 +2,7 @@ import { SentencePlayback, initialPlaybackState, type PlaybackState } from '../s
 import { prepareAudio, type PreparedAudio } from '../prepared-audio';
 import type { PlaybackStep } from '../model';
 import { createAudioPlaylist } from 'expo-audio';
+import { Platform } from 'react-native';
 
 jest.mock('../prepared-audio', () => ({ prepareAudio: jest.fn() }));
 jest.mock('expo-audio', () => ({ createAudioPlaylist: jest.fn((options: { sources: { uri: string }[] }) => {
@@ -12,6 +13,7 @@ const mockPlayers: MockPlaylist[] = [];
 let mockSeekDelay = 0;
 class MockPlaylist {
   currentIndex = 0; currentTime = 0; isLoaded = true; playing = false; destroyed = false;
+  duration = 0;
   timer?: ReturnType<typeof setInterval>;
   listeners = new Set<(event?: any) => void>();
   constructor(public sources: { uri: string }[]) {}
@@ -94,6 +96,33 @@ it('preserves completed progress when the native queue clears its final item', a
   mockPlayers[0].currentTime = 0;
   mockPlayers[0].emit({ didJustFinish: true });
   expect(state.playing).toBe(false); expect(state.sample).toBe(1000);
+});
+it('replays the same finished clip from its start using the original player and preparation', async () => {
+  const clip = [{ ...drills()[0], repetition: undefined, pauseBefore: false, pauseAfter: false }];
+  await engine.play(clip, 0, 'pub');
+  await jest.advanceTimersByTimeAsync(140);
+  expect(state.playing).toBe(false);
+  await engine.play(clip, 0, 'pub');
+  expect(mockPlayers[0].seekTo).toHaveBeenCalledWith(0);
+  expect(mockPlayers[0].play).toHaveBeenCalledTimes(2);
+  expect(state.playing).toBe(true);
+  expect(createAudioPlaylist).toHaveBeenCalledTimes(1);
+  expect(prepareAudio).toHaveBeenCalledTimes(1);
+});
+it('starts a cached web replay immediately when the duration is known but the loaded flag is stale', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web');
+  try {
+    const clip = [{ ...drills()[0], repetition: undefined, pauseBefore: false, pauseAfter: false }];
+    await engine.play(clip, 0, 'pub');
+    await jest.advanceTimersByTimeAsync(140);
+    const player = mockPlayers[0];
+    player.isLoaded = false;
+    player.duration = 0.1;
+    const replay = engine.play(clip, 0, 'pub');
+    expect(player.play).toHaveBeenCalledTimes(2);
+    await replay;
+    expect(prepareAudio).toHaveBeenCalledTimes(1);
+  } finally { platform.restore(); }
 });
 it('starts the first sentence even while later downloads are still pending', async () => {
   jest.mocked(prepareAudio).mockImplementation(async input => input[0].segmentId === 'sentence-0' ? prepared(input) : new Promise(() => undefined));

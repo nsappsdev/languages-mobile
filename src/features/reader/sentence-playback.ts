@@ -1,4 +1,5 @@
 import { createAudioPlaylist, setAudioModeAsync, type AudioPlaylistStatus } from 'expo-audio';
+import { Platform } from 'react-native';
 import type { PlaybackStep } from './model';
 import { prepareAudio, type PreparedAudio } from './prepared-audio';
 import { trackPosition } from './playback-track';
@@ -6,7 +7,7 @@ import { frameAtSample, playbackSegments, segmentAt, segmentKey, type PlaybackSe
 
 export type PlaybackState = {
   playing: boolean; loading: boolean; sample: number; occurrenceId: string | null;
-  error: string | null; repetition?: PlaybackStep['repetition']; canResume: boolean;
+  error: string | null; repetition?: ReturnType<typeof trackPosition>['repetition']; canResume: boolean;
 };
 export const initialPlaybackState: PlaybackState = {
   playing: false, loading: false, sample: 0, occurrenceId: null, error: null, canResume: false,
@@ -42,8 +43,14 @@ export class SentencePlayback {
 
   constructor(private token: string, private userId: string, private onChange: (state: PlaybackState) => void) {}
   private emit(change: Partial<PlaybackState>) {
-    this.state = { ...this.state, ...change };
-    if (!this.lifetime.signal.aborted) this.onChange(this.state);
+    const next = { ...this.state, ...change };
+    const previous = this.state.repetition, repetition = next.repetition;
+    if (previous?.kind === repetition?.kind && previous?.occurrenceId === repetition?.occurrenceId &&
+      previous?.label === repetition?.label && previous?.index === repetition?.index && previous?.total === repetition?.total)
+      next.repetition = previous;
+    if ((Object.keys(next) as (keyof PlaybackState)[]).every(key => Object.is(next[key], this.state[key]))) return;
+    this.state = next;
+    if (!this.lifetime.signal.aborted) this.onChange(next);
   }
   private trim() {
     let total = [...this.cached.values()].reduce((sum, entry) => sum + (entry.track?.frameCount ?? 0) * 2, 0);
@@ -58,7 +65,7 @@ export class SentencePlayback {
     let entry = this.cached.get(key);
     if (!entry) {
       const created: Cached = { refs: 0, promise: Promise.resolve().then(() =>
-        prepareAudio(segment.steps, pauseMs, this.token, this.userId, publicationId, this.lifetime.signal, segment.padEnd))
+        prepareAudio(segment.steps, pauseMs, this.token, this.userId, publicationId, this.lifetime.signal, segment.padEnd, segment.trimStart))
         .then(track => {
           if (this.lifetime.signal.aborted) { track.dispose(); throw new Error('Playback cancelled'); }
           created.track = track; this.trim(); return track;
@@ -243,15 +250,23 @@ export class SentencePlayback {
       const player = session.playlist!;
       // iOS rebuilds the queue even when skipTo targets its current item.
       if (player.currentIndex !== 0) player.skipTo(0);
-      if (!player.isLoaded) {
+      // Expo web can promote a preloaded media element after loadeddata has
+      // already fired. Its known duration still allows an immediate seek.
+      const readyToSeek = () => player.isLoaded || (Platform.OS === 'web' && player.duration > 0);
+      if (!readyToSeek()) {
         this.emit({ sample, loading: true, playing: false });
-        await this.waitFor(() => player.isLoaded, ticket, 'Audio took too long to load. Tap Play to retry.');
+        await this.waitFor(readyToSeek, ticket, 'Audio took too long to load. Tap Play to retry.');
       }
       if (ticket !== this.generation) return;
       const track = session.queue[0].track, target = frameAtSample(track, sample) / track.sampleRate;
       if (Math.abs(player.currentTime - target) > 0.005) {
-        await player.seekTo(target);
-        await this.waitFor(() => Math.abs(player.currentTime - target) < 0.025, ticket, 'Audio could not seek. Tap Play to retry.');
+        const seek = player.seekTo(target);
+        // Web updates currentTime in the seek call. Keep a cached replay on
+        // the gesture path, while native still waits for its asynchronous seek.
+        if (Platform.OS !== 'web' || Math.abs(player.currentTime - target) >= 0.025) {
+          await seek;
+          await this.waitFor(() => Math.abs(player.currentTime - target) < 0.025, ticket, 'Audio could not seek. Tap Play to retry.');
+        } else void seek.catch(() => undefined);
       }
       if (ticket !== this.generation) return;
       this.measurement = { tappedAt, preparedAt, readyAt: Date.now(), from: target, cached: warmed };

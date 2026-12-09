@@ -1,7 +1,7 @@
 import type { PlaybackStep } from './model';
 import type { PreparedAudio } from './prepared-audio';
 
-export type PlaybackSegment = { steps: PlaybackStep[]; start: number; end: number; padEnd: boolean };
+export type PlaybackSegment = { steps: PlaybackStep[]; start: number; end: number; padEnd: boolean; trimStart: boolean };
 
 export function playbackSegments(steps: PlaybackStep[]): PlaybackSegment[] {
   const groups: PlaybackStep[][] = [];
@@ -13,7 +13,8 @@ export function playbackSegments(steps: PlaybackStep[]): PlaybackSegment[] {
     const natural = group.filter(step => step.channel !== 'drill');
     return { steps: group, start: natural[0]?.narrationSample ?? group[0].narrationSample,
       end: natural.length ? Math.max(...natural.map(step => step.endSample + (step.timelineOffset ?? 0))) : group.at(-1)!.narrationSample,
-      padEnd: index < groups.length - 1 && !!group.at(-1)!.pauseAfter };
+      padEnd: index < groups.length - 1 && !!group.at(-1)!.pauseAfter,
+      trimStart: index > 0 && !!groups[index - 1].at(-1)!.pauseAfter };
   });
 }
 
@@ -31,5 +32,5 @@ export function frameAtSample(track: PreparedAudio, sample: number) {
 }
 
 export function segmentKey(segment: PlaybackSegment, pauseMs: number, publicationId: string) {
-  return JSON.stringify([publicationId, pauseMs, segment.padEnd, segment.steps]);
+  return JSON.stringify([publicationId, pauseMs, segment.padEnd, segment.trimStart, segment.steps]);
 }

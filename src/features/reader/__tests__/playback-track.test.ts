@@ -108,7 +108,10 @@ it('maps repeats and gaps to the source occurrence and resumes narration at its 
   const clips = track.spans.filter(s => !s.silence);
   expect(trackPosition(track, clips[1].start + 100)).toMatchObject({ sample: 12000, occurrenceId: 'chosen', repetition: { index: 2 } });
   const gap = track.spans.find(s => s.silence)!;
-  expect(trackPosition(track, gap.start + 100).occurrenceId).toBeNull();
+  expect(trackPosition(track, gap.start + 100)).toMatchObject({
+    occurrenceId: null,
+    repetition: { occurrenceId: 'chosen' },
+  });
   expect(trackPosition(track, clips[2].start + 100).sample).toBe(clips[2].sourceStart + 100);
   expect(trackPosition(track, track.frameCount).sample).toBe(4800);
 });

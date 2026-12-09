@@ -24,7 +24,7 @@ it('practices the original occurrence from its sentence, including older standal
   });
   const drills = steps.filter(step => step.repetition?.kind === 'word');
   expect(drills.map(step => step.asset.id)).toEqual(['sentence-0', 'sentence-1']);
-  expect(drills[0]).toMatchObject({ startSample: 100, endSample: 450, narrationSample: 450 });
+  expect(drills[0]).toMatchObject({ startSample: 100, endSample: 450, narrationSample: 500 });
   expect(drills[1]).toMatchObject({ startSample: 100, endSample: 500, narrationSample: 1000 });
   expect(steps.some(step => step.asset.id.startsWith('clip'))).toBe(false);
   for (const step of steps) {
@@ -32,6 +32,7 @@ it('practices the original occurrence from its sentence, including older standal
     expect(step.endSample).toBeLessThanOrEqual(step.asset.frameCount);
   }
   const natural = steps.filter(step => step.channel === 'narration');
-  expect(natural[0].startSample).toBe(0);
+  expect(natural).toHaveLength(2);
+  expect(natural[0]).toMatchObject({ startSample: 0, endSample: 500 });
   expect(natural.at(-1)!.endSample + (natural.at(-1)!.timelineOffset ?? 0)).toBe(1000);
 });

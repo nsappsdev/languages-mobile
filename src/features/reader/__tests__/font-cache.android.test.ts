@@ -1,12 +1,14 @@
 import * as mockFs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { cacheDirectory } from 'expo-file-system/legacy';
 import * as Font from 'expo-font';
 import { apiClient } from '@/src/shared/api/client';
 import type { ReaderFont } from '@/src/types/domain';
 import { loadReaderFont, readerFontFamily } from '../font-cache';
 
-const mockRoot = `/private/tmp/lezoo-android-font-cache-test-${process.pid}`;
+const mockRoot = fileURLToPath(cacheDirectory!);
 // Android's File(URI) and Uri.path decode escaped separators before file access.
-const mockNativePath = (uri: string) => decodeURIComponent(new URL(uri).pathname);
+const mockNativePath = (uri: string) => fileURLToPath(uri.replace(/%2f/gi, '/'));
 jest.mock('react-native', () => ({ Platform: { OS: 'android' } }));
 jest.mock('@/src/config/env', () => ({ API_BASE_URL: 'https://example.test/api' }));
 jest.mock('@/src/shared/api/client', () => ({ apiClient: { getReaderFontBytes: jest.fn(async () => new Uint8Array([0, 1, 0, 0, 1, 2, 3, 4])) } }));
@@ -18,7 +20,9 @@ jest.mock('expo-file-system', () => ({ File: class {
   write(bytes: Uint8Array) { mockFs.writeFileSync(mockNativePath(this.uri), bytes); }
   async bytes() { return new Uint8Array(mockFs.readFileSync(mockNativePath(this.uri))); }
 } }));
-jest.mock('expo-file-system/legacy', () => ({ cacheDirectory: `file:///private/tmp/lezoo-android-font-cache-test-${process.pid}/`,
+jest.mock('expo-file-system/legacy', () => ({ cacheDirectory: jest.requireActual('node:url').pathToFileURL(
+  jest.requireActual('node:path').join(jest.requireActual('node:os').tmpdir(), `lezoo-android-font-cache-test-${process.pid}`) + '/',
+).href,
   getInfoAsync: async (uri: string) => {
     try {
       const stat = mockFs.statSync(mockNativePath(uri));

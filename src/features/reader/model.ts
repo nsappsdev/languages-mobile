@@ -20,49 +20,36 @@ export interface PlaybackStep {
   pauseAfter?: boolean;
 }
 
-/** Use offsets into the immutable source text so punctuation/spacing never disappear. */
-export function sentenceParts(text: ReaderText, sentence: ReaderText['sentences'][number]) {
-  const parts: { text: string; occurrence?: ReaderOccurrence }[] = [];
-  let cursor = sentence.charStart;
-  for (const occurrence of text.occurrences.filter(o => o.sentenceId === sentence.id)) {
-    if (occurrence.charStart > cursor) parts.push({ text: text.text.slice(cursor, occurrence.charStart) });
-    parts.push({ text: text.text.slice(occurrence.charStart, occurrence.charEnd), occurrence });
-    cursor = occurrence.charEnd;
-  }
-  if (cursor < sentence.charEnd) parts.push({ text: text.text.slice(cursor, sentence.charEnd) });
-  return parts;
-}
-
-/** Keep every source character while giving the reader one layout item per word. */
-export function sentenceTokens(text: ReaderText, sentence: ReaderText['sentences'][number]) {
-  const occurrences = text.occurrences.filter(o => o.sentenceId === sentence.id);
-  if (!occurrences.length) return { prefix: text.text.slice(sentence.charStart, sentence.charEnd), tokens: [] };
-  return {
-    prefix: text.text.slice(sentence.charStart, occurrences[0].charStart),
-    tokens: occurrences.map((occurrence, index) => {
-      const nextStart = occurrences[index + 1]?.charStart ?? sentence.charEnd;
-      return {
-        occurrence,
-        word: text.text.slice(occurrence.charStart, occurrence.charEnd),
-        suffix: text.text.slice(occurrence.charEnd, nextStart),
-      };
-    }),
-  };
+function splitOpeningMarks(gap: string, atStart = false): [string, string] {
+  const marks = gap.match(/[\p{Ps}\p{Pi}]+$/u)?.[0];
+  if (marks) return [gap.slice(0, -marks.length), marks];
+  // A straight quote is ambiguous. Attach it to the next word when it starts
+  // the passage or is separated from the previous word by whitespace.
+  const quote = gap.match(/(?:^|\s)(["']+)$/u)?.[1];
+  if (quote && (atStart || gap.length > quote.length)) return [gap.slice(0, -quote.length), quote];
+  return [gap, ''];
 }
 
 /** Lay out the complete text as one passage while preserving every source character. */
 export function textTokens(text: ReaderText) {
   const occurrences = [...text.occurrences].sort((a, b) => a.charStart - b.charStart);
   if (!occurrences.length) return { prefix: text.text, tokens: [] };
+  const [prefix, openingMarks] = splitOpeningMarks(text.text.slice(0, occurrences[0].charStart), true);
+  let leading = openingMarks;
   return {
-    prefix: text.text.slice(0, occurrences[0].charStart),
+    prefix,
     tokens: occurrences.map((occurrence, index) => {
-      const nextStart = occurrences[index + 1]?.charStart ?? text.text.length;
-      return {
+      const next = occurrences[index + 1];
+      const gap = text.text.slice(occurrence.charEnd, next?.charStart ?? text.text.length);
+      const [suffix, nextLeading] = next ? splitOpeningMarks(gap) : [gap, ''];
+      const token = {
         occurrence,
+        leading,
         word: text.text.slice(occurrence.charStart, occurrence.charEnd),
-        suffix: text.text.slice(occurrence.charEnd, nextStart),
+        suffix,
       };
+      leading = nextLeading;
+      return token;
     }),
   };
 }
@@ -79,11 +66,17 @@ export function sentenceStartSample(text: ReaderText, occurrence: ReaderOccurren
     ?? 0;
 }
 
+export function wordClipSteps(occurrence: ReaderOccurrence): PlaybackStep[] {
+  const clip = occurrence.learning?.clip;
+  if (!clip?.id || clip.frameCount <= 0) return [];
+  return [{ asset: clip, channel: 'drill', startSample: 0, endSample: clip.frameCount,
+    narrationSample: occurrence.startSample, occurrenceId: occurrence.id }];
+}
+
 /** A reading tap plays one published clip, never a repetition plan. */
 export function readingTapSteps(text: ReaderText, occurrence: ReaderOccurrence, status?: WordStatus): PlaybackStep[] {
-  const clip = status === 'LEARNING' ? occurrence.learning?.clip : undefined;
-  if (clip?.id && clip.frameCount > 0) return [{ asset: clip, channel: 'drill', startSample: 0,
-    endSample: clip.frameCount, narrationSample: occurrence.startSample, occurrenceId: occurrence.id }];
+  const clipSteps = status === 'LEARNING' ? wordClipSteps(occurrence) : [];
+  if (clipSteps.length) return clipSteps;
   const sentence = text.sentences.find(item => item.id === occurrence.sentenceId);
   if (!sentence || sentence.endSample <= sentence.startSample) return [];
   if (text.narrationSource === 'SENTENCES' || !('id' in text.narration)) {
@@ -116,6 +109,7 @@ export function buildPlayback(text: ReaderText, mode: ReadingModeSettings, state
   const unknown = text.occurrences.filter(o => o.learning && states[wordKey(text.textReleaseId, o.id)] === 'LEARNING');
   const sentenceRanges = new Map(text.narrationSource === 'SENTENCES'
     ? text.sentences.map(sentence => [sentence.id, sentence]) : []);
+  const lastWordBySentence = new Map(text.occurrences.map(o => [o.sentenceId, o.id]));
   // Character starts can land inside the first consonant. Keep the preceding
   // gap in isolated replays so the word's onset is not clipped.
   const wordStarts = new Map(text.occurrences.map((o, index) => [o.id,
@@ -131,8 +125,13 @@ export function buildPlayback(text: ReaderText, mode: ReadingModeSettings, state
     // Published clip bounds include speech tails beyond character timestamps.
     // Resume at this same end boundary so context is neither skipped nor read
     // a second time, and the following word's onset stays after the drill.
-    const handoff = Math.min(occurrence.learning!.cutEndSample,
-      sentenceRanges.get(occurrence.sentenceId)?.endSample ?? text.narration.frameCount);
+    const sentence = sentenceRanges.get(occurrence.sentenceId);
+    const wordEnd = Math.min(occurrence.learning!.cutEndSample, sentence?.endSample ?? text.narration.frameCount);
+    // Finish the sentence's natural tail before drilling its last word.
+    // The drill keeps its original cut, and the next track can trim its lead-in.
+    const handoff = sentence && lastWordBySentence.get(sentence.id) === occurrence.id
+      ? sentence.endSample
+      : wordEnd;
     if (cursor < handoff) steps.push(...narration(cursor, handoff));
     // Sentence lessons replay the original occurrence, including its lead-in,
     // even when an older publication contains separately generated word audio.
@@ -140,7 +139,7 @@ export function buildPlayback(text: ReaderText, mode: ReadingModeSettings, state
     for (let i = 0; i < wordCount; i++) {
       const shared = 'id' in text.narration && occurrence.learning!.clipSource === 'VOCABULARY';
       const source = shared ? [{ asset: occurrence.learning!.clip, startSample: 0, endSample: occurrence.learning!.clip.frameCount }]
-        : narration(wordStart, handoff);
+        : narration(wordStart, wordEnd);
       steps.push(...source.map(step => ({ ...step, channel: 'drill' as const,
         occurrenceId: occurrence.id, narrationSample: handoff,
         repetition: { kind: 'word' as const, label: occurrence.text, index: i + 1, total: wordCount },
