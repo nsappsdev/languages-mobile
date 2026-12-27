@@ -93,26 +93,49 @@ function ReadingWorkspace({ response, settings, fontNotice }: { response: Reader
     setDirection(previous => wordBottom === null ? null :
       returnDirection(previous, wordBottom - lineHeight, wordBottom, viewportHeight));
   }, [wordBottom, lineHeight, viewportHeight]);
-  const narrationPlan = useMemo(() => buildPlayback(text, mode, states), [mode, text, states]);
+  const narrationPlan = useMemo(() => reading ? [] : buildPlayback(text, mode, states), [reading, mode, text, states]);
   const preloadFrom = text.sentences.find(sentence => position < sentence.endSample)?.startSample ?? 0;
-  const warm = audio.warm;
+  const { warm, preload } = audio;
   useEffect(() => {
-    if (audio.playing || audio.loading) return;
-    if (reading) {
-      const index = text.sentences.findIndex(sentence => sentence.startSample === preloadFrom);
-      const nearby = text.sentences.slice(Math.max(0, index), Math.max(0, index) + 2);
-      const clips = nearby.flatMap(sentence => {
-        const word = text.occurrences.find(occurrence => occurrence.sentenceId === sentence.id);
-        return word ? [readingTapSteps(text, word)] : [];
+    if (!reading && !audio.playing && !audio.loading)
+      warm([narrationPlan], settings.wordRepetitionPauseMs, preloadFrom);
+  }, [warm, reading, narrationPlan, settings.wordRepetitionPauseMs, preloadFrom, audio.playing, audio.loading]);
+  // Reading taps follow the viewport, independently of saved Listen progress.
+  const readingTop = reading && pageY !== null && passageY !== null ? Math.max(0, scrollY - pageY - passageY) : 0;
+  useEffect(() => {
+    if (!reading) return;
+    const prepare = () => {
+      const first = readingTop === 0 ? 0 : text.occurrences.findIndex(word => {
+        const layout = wordLayouts.current.get(word.id);
+        return layout && layout.y + layout.height > readingTop;
       });
-      const knownClip = text.occurrences.find(word => nearby.some(sentence => sentence.id === word.sentenceId) &&
-        word.learning && states[wordKey(text.textReleaseId, word.id)] === 'LEARNING');
-      if (knownClip) clips.push(readingTapSteps(text, knownClip, 'LEARNING'));
-      warm(clips);
-      return;
-    }
-    warm([narrationPlan], settings.wordRepetitionPauseMs, preloadFrom);
-  }, [warm, reading, narrationPlan, settings.wordRepetitionPauseMs, preloadFrom, audio.playing, audio.loading, states, text]);
+      if (first < 0) return;
+      const plans = [];
+      // Slicing a legacy single-file narration reads that entire file.
+      const legacy = 'id' in text.narration && text.narrationSource !== 'SENTENCES';
+      let lastSentence: string | undefined, sentenceCount = 0;
+      for (let i = first; i < text.occurrences.length && plans.length < 8; i++) {
+        const word = text.occurrences[i];
+        const layout = wordLayouts.current.get(word.id);
+        if (layout && viewportHeight && layout.y >= readingTop + viewportHeight) break;
+        if (lastSentence !== word.sentenceId) {
+          if (legacy && sentenceCount === 2) break;
+          plans.push(readingTapSteps(text, word));
+          sentenceCount++;
+          lastSentence = word.sentenceId;
+        }
+        if (word.learning && states[wordKey(text.textReleaseId, word.id)] === 'LEARNING')
+          plans.push(readingTapSteps(text, word, 'LEARNING'));
+      }
+      warm(plans.slice(0, 3));
+      if (plans.length > 3) return preload(plans.slice(3, 8));
+    };
+    if (!readingTop) return prepare();
+    // Skip intermediate rows during a fling.
+    let cancel: (() => void) | undefined;
+    const timer = setTimeout(() => { cancel = prepare(); }, 100);
+    return () => { clearTimeout(timer); cancel?.(); };
+  }, [reading, readingTop, viewportHeight, text, states, warm, preload]);
   const [timelineWidth, setTimelineWidth] = useState(0);
   const progressRef = useRef({ sample: 0, textReleaseId: text.textReleaseId, frameCount: text.narration.frameCount });
   const previousPlaying = useRef(false);
@@ -179,8 +202,17 @@ function ReadingWorkspace({ response, settings, fontNotice }: { response: Reader
   useEffect(() => { setOpenNote(null); }, [canExplain, mode.id, text.textReleaseId]);
   const [activationNotice, setActivationNotice] = useState('');
   const [activationError, setActivationError] = useState('');
-  const unmarkedCount = response.manifest.texts.reduce((sum, item) => sum + item.occurrences.filter(o =>
-    o.learning && (!states[wordKey(item.textReleaseId, o.id)] || states[wordKey(item.textReleaseId, o.id)] === 'NEW')).length, 0);
+  const [showLearned, setShowLearned] = useState(false);
+  const counts = useMemo(() => {
+    const totals = { NEW: 0, LEARNING: 0, LEARNED: 0 };
+    for (const item of response.manifest.texts) {
+      for (const word of item.occurrences) {
+        if (word.learning) totals[states[wordKey(item.textReleaseId, word.id)] ?? 'NEW']++;
+      }
+    }
+    return totals;
+  }, [response.manifest.texts, states]);
+  const unmarkedCount = counts.NEW;
   const activateWords = async () => {
     if (!token || !user || activating || !unmarkedCount) return;
     setActivating(true); setActivationError(''); setActivationNotice(''); audio.stop();
@@ -189,7 +221,7 @@ function ReadingWorkspace({ response, settings, fontNotice }: { response: Reader
       if ((await pendingReaderChanges(user.id)).length) throw new Error('Connect to the internet to sync your word choices, then try again.');
       const result = await apiClient.activateLessonVocabulary(token, response.publicationId, readerTimestamp());
       setStates(previous => ({ ...previous, ...Object.fromEntries(result.words.map(w => [wordKey(w.textReleaseId, w.occurrenceId), w.status])) }));
-      setActivationNotice('Lesson words are marked unknown and added to your Library. You can change each word normally.');
+      setActivationNotice('Unmarked words were added to your Library. Learned words are unchanged.');
     } catch (error) { setActivationError(error instanceof Error ? error.message : 'Unable to mark lesson words. Try again when connected.'); }
     finally { setActivating(false); }
   };
@@ -215,7 +247,13 @@ function ReadingWorkspace({ response, settings, fontNotice }: { response: Reader
         {fontNotice?<Text accessibilityLiveRegion="polite" style={styles.instructions}>{fontNotice}</Text>:null}
         <View style={styles.markAll}>
           <Action title={activating ? 'Marking words…' : 'Mark all as unknown'} label="Mark all lesson words as unknown" secondary disabled={activating || finishing || !unmarkedCount} onPress={() => { void activateWords(); }} />
-          <Text style={styles.instructions}>{unmarkedCount ? `${unmarkedCount} unmarked ${unmarkedCount === 1 ? 'word or phrase' : 'words and phrases'} in this lesson` : 'All lesson words have a saved learning status'}</Text>
+          <Text style={styles.instructions}>{unmarkedCount ? `${unmarkedCount} unmarked ${unmarkedCount === 1 ? 'word or phrase' : 'words and phrases'} in this lesson` :
+            counts.LEARNED ? `No unmarked words. ${counts.LEARNING} unknown · ${counts.LEARNED} learned. Mark all keeps learned words unchanged.`
+              : counts.LEARNING ? 'All lesson words are already marked unknown.' : 'This lesson has no vocabulary to mark.'}</Text>
+          {counts.LEARNED > 0 && <Pressable accessibilityRole="button" accessibilityLabel={showLearned ? 'Hide learned translations' : 'Show learned translations'}
+            hitSlop={6} onPress={() => setShowLearned(value => !value)} style={styles.translationToggle}>
+            <Text style={styles.translationToggleLabel}>{showLearned ? 'Hide learned translations' : 'Show learned translations'}</Text>
+          </Pressable>}
         </View>
         {activationNotice ? <Text accessibilityLiveRegion="polite" style={styles.instructions}>{activationNotice}</Text> : null}
         {activationError ? <Text accessibilityRole="alert" style={ui.notice}>{activationError}</Text> : null}
@@ -233,7 +271,7 @@ function ReadingWorkspace({ response, settings, fontNotice }: { response: Reader
               <Fragment key={occurrence.id}>
                 <ReaderWordToken {...token} suffix={note ? trailing.trimEnd() : trailing}
                   note={note} onOpenNote={note && canExplain ? setOpenNote : undefined}
-                  status={status} active={occurrence.id === activeId && audio.playing}
+                  status={status} showLearned={showLearned && status === 'LEARNED'} active={occurrence.id === activeId && audio.playing}
                   disabled={finishing || activating}
                   colorHighlight={effect === 'color_change' && highlighted}
                   pulseKey={effect === 'heartbeat' && highlighted ? pulseKey : null}
@@ -278,7 +316,16 @@ function ReadingWorkspace({ response, settings, fontNotice }: { response: Reader
       </View>
       <View style={styles.controls}>
         <Action title="" icon="refresh-outline" label="Restart narration" disabled={reading} secondary onPress={() => start(0)} />
-        <View style={styles.playButton}><Action title={audio.loading ? 'Cancel loading' : audio.playing ? 'Pause' : audio.canResume ? 'Resume' : 'Play'} icon={audio.loading ? 'close' : audio.playing ? 'pause' : 'play'} label={audio.loading ? 'Cancel loading audio' : audio.playing ? 'Pause narration' : 'Play narration'} disabled={reading} onPress={() => { if (reading) return; if (audio.playing || audio.loading) audio.pause(); else if (audio.canResume) void audio.resume(); else start(position); }} /></View>
+        <View style={styles.playButton}><Action
+          title={audio.loading ? 'Cancel loading' : audio.playing ? 'Pause' : audio.canResume ? 'Resume' : 'Play'}
+          icon={audio.loading ? 'close' : audio.playing ? 'pause' : 'play'}
+          label={audio.loading ? 'Cancel loading audio' : audio.playing ? 'Pause narration' : 'Play narration'}
+          disabled={reading && !audio.playing && !audio.loading && !audio.canResume}
+          onPress={() => {
+            if (audio.playing || audio.loading) audio.pause();
+            else if (audio.canResume) void audio.resume();
+            else if (!reading) start(position);
+          }} /></View>
         <Action title={finishing ? 'Saving…' : textIndex + 1 < response.manifest.texts.length ? 'Next text' : 'Finish'} icon={finishing ? undefined : textIndex + 1 < response.manifest.texts.length ? 'chevron-forward' : 'checkmark'} label="Complete text" disabled={finishing} secondary onPress={() => { void finish(); }} />
       </View>
     </View>
@@ -297,7 +344,7 @@ function passageType(settings: AppSettings) {
   };
 }
 
-const ReaderWordToken = memo(function ReaderWordToken({ occurrence, word, leading, suffix, note, onOpenNote, status, active, disabled, colorHighlight, pulseKey, settings, onToggle, onSeek, onLayout, audioHint }: {
+const ReaderWordToken = memo(function ReaderWordToken({ occurrence, word, leading, suffix, note, onOpenNote, status, showLearned, active, disabled, colorHighlight, pulseKey, settings, onToggle, onSeek, onLayout, audioHint }: {
   occurrence: ReaderOccurrence;
   word: string;
   leading: string;
@@ -305,6 +352,7 @@ const ReaderWordToken = memo(function ReaderWordToken({ occurrence, word, leadin
   note?: SentenceNote;
   onOpenNote?: (item: OpenNote) => void;
   status: WordStatus | undefined;
+  showLearned: boolean;
   active: boolean;
   disabled: boolean;
   colorHighlight: boolean;
@@ -326,7 +374,7 @@ const ReaderWordToken = memo(function ReaderWordToken({ occurrence, word, leadin
   const unknown = status === 'LEARNING';
   const highlightUnknown = unknown && colorHighlight;
   const availableTranslation = meaning(occurrence).trim();
-  const translation = unknown ? availableTranslation : '';
+  const translation = unknown || showLearned ? availableTranslation : '';
   const translationMaxSize = settings.translationFontMaxSize ?? settings.translationFontSize;
   const translationMinSize = Math.min(translationMaxSize, settings.translationFontMinSize);
   const measureKey=`${settings.translationFontFamily}:${settings.translationFontId}:${translationMaxSize}:${fontScale}:${availableTranslation}`;
@@ -454,6 +502,8 @@ const styles = StyleSheet.create({
   readingScroll: { paddingHorizontal: layout.phoneGutter, paddingBottom: spacing[8], flexGrow: 1 },
   page: { paddingTop: spacing[5], gap: spacing[4], width: '100%', maxWidth: layout.readableMaxWidth, alignSelf: 'center' },
   instructions: { color: palette.inkMuted, fontSize: 13, lineHeight: 20 },
+  translationToggle: { minHeight: 44, justifyContent: 'center' },
+  translationToggleLabel: { color: palette.primaryStrong, fontWeight: '600', textDecorationLine: 'underline' },
   markAll: { alignItems: 'flex-start', gap: spacing[2] },
   passageFlow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-end' },
   lineBreak: { width: '100%' },

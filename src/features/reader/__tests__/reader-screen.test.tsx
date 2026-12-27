@@ -45,7 +45,7 @@ const mockAudio = {
   heldOccurrenceId: undefined as string | undefined,
   playing: true, loading: false, sample: 100, occurrenceId: null as string | null, repetition: undefined as PlaybackState['repetition'],
   error: null, canResume: false, setSample: jest.fn(),
-  play: jest.fn(async (_steps: PlaybackStep[], _pauseMs: number, _publicationId?: string, _sample?: number) => undefined), warm: jest.fn(),
+  play: jest.fn(async (_steps: PlaybackStep[], _pauseMs: number, _publicationId?: string, _sample?: number) => undefined), warm: jest.fn(), preload: jest.fn(),
   pause: jest.fn(), stop: jest.fn(), resume: jest.fn(),
 };
 let renderer: ReactTestRenderer;
@@ -270,6 +270,38 @@ it('reading disables main playback and plays only a contextual clip for unknown 
   await act(async () => button('accessibilityLabel', 'Mode Listen').props.onPress());
   expect(mockAudio.setSample).toHaveBeenLastCalledWith(100);
   expect(button('accessibilityLabel', 'Mode Listen').props.accessibilityState.selected).toBe(true);
+});
+
+it('can pause, resume and cancel a tapped Reading sentence without starting narration', async () => {
+  await act(async () => button('accessibilityLabel', 'Mode Reading').props.onPress());
+  await tapWord('a2');
+  const pressControl = async (label: string) => {
+    const control = button('accessibilityLabel', label);
+    expect(control.props.disabled).toBeFalsy();
+    await act(async () => control.props.onPress());
+  };
+  await pressControl('Pause narration');
+  expect(mockAudio.pause).toHaveBeenCalledTimes(1);
+  mockAudio.playing = false; mockAudio.canResume = true; await refresh();
+  await pressControl('Play narration');
+  expect(mockAudio.resume).toHaveBeenCalledTimes(1);
+  mockAudio.canResume = false; mockAudio.loading = true; await refresh();
+  await pressControl('Cancel loading audio');
+  expect(mockAudio.pause).toHaveBeenCalledTimes(2);
+  expect(mockAudio.play).toHaveBeenCalledTimes(1);
+});
+
+it('warms the visible Reading sentence and saved word after scrolling away from Listen progress', async () => {
+  await act(async () => button('accessibilityLabel', 'Mode Reading').props.onPress());
+  mockAudio.playing = false; await refresh();
+  await layoutPassage();
+  mockAudio.warm.mockClear();
+  await scrollPassage(430);
+  await act(async () => jest.advanceTimersByTime(200));
+  expect(mockAudio.warm).toHaveBeenCalledWith([
+    readingTapSteps(sentenceFixture, sentenceFixture.occurrences[2]),
+    readingTapSteps(sentenceFixture, sentenceFixture.occurrences[3], 'LEARNING'),
+  ]);
 });
 
 it('reading taps remain contextual while paused/loading and missing sentence audio is harmless', async () => {
@@ -571,4 +603,24 @@ it('keeps the complete translation on one line above its word, even on a narrow 
   const fontScale = Dimensions.get('window').fontScale;
   expect(StyleSheet.flatten(node('reader-translation-gap-cat2').props.style).paddingTop).toBe(Math.ceil(16 * fontScale) + 2);
   expect(labelStyle.fontSize).toBeLessThan(settings.translationFontMinSize);
+});
+
+it('explains why Mark all is inactive and can reveal learned translations without resetting progress', async () => {
+  const original = mockResource.response;
+  try {
+    mockResource.response = { ...original, publicationId: 'reviewed', words: [
+      ...original.words, { textReleaseId: 'release-a', occurrenceId: 'cat1', status: 'LEARNED', clientUpdatedAt: '' },
+    ] };
+    await refresh();
+    expect(button('accessibilityLabel', 'Mark all lesson words as unknown').props.disabled).toBe(true);
+    expect(renderer.root.findAllByProps({ testID: 'translation-cat2' }).length).toBeGreaterThan(0);
+    expect(renderer.root.findAllByProps({ testID: 'translation-cat1' })).toHaveLength(0);
+    await act(async () => button('accessibilityLabel', 'Show learned translations').props.onPress());
+    expect(renderer.root.findAllByProps({ testID: 'translation-cat1' }).length).toBeGreaterThan(0);
+    expect(button('testID', 'reader-word-cat1').props.accessibilityState.selected).toBe(false);
+    await act(async () => button('accessibilityLabel', 'Hide learned translations').props.onPress());
+    expect(renderer.root.findAllByProps({ testID: 'translation-cat1' })).toHaveLength(0);
+    expect(saveReaderChange).not.toHaveBeenCalled();
+    expect(apiClient.activateLessonVocabulary).not.toHaveBeenCalled();
+  } finally { mockResource.response = original; }
 });
