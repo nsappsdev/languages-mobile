@@ -92,7 +92,12 @@ export function DictionaryReview({text, settings, userId, token, onReview, onBac
   const cancel = useCallback(() => {
     ticket.current++; stop(); setPending(false); setRequested(''); setNextSentence(null);
   }, [stop]);
-  useFocusEffect(useCallback(() => cancel, [cancel]));
+  useFocusEffect(useCallback(() => {
+    const listener = AppState.addEventListener('change', state => {
+      if (state !== 'active') cancel();
+    });
+    return () => { listener.remove(); cancel(); };
+  }, [cancel]));
   const listen = useCallback(async (word: LibraryWord, mode: 'word' | 'sentence' | 'both') => {
     const current = ++ticket.current;
     setNextSentence(mode === 'both' ? word : null);
@@ -101,7 +106,7 @@ export function DictionaryReview({text, settings, userId, token, onReview, onBac
       if (mode === 'sentence') {
         stop();
         const publication = await (source.current ??= fetchText().catch(() => undefined));
-        if (ticket.current !== current) return;
+        if (ticket.current !== current || (AppState.currentState && AppState.currentState !== 'active')) return;
         if (publication) setPublicationText(publication);
         const sentence = publication && reviewContext(publication, word).steps;
         if (sentence?.length) await play(sentence, 0, word.publicationId);

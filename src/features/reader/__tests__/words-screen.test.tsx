@@ -265,3 +265,16 @@ it('does not start a queued sentence when the app is in the background', async (
   await act(async () => { jest.advanceTimersByTime(200); });
   expect(mockAudio.play).toHaveBeenCalledTimes(1);
 });
+
+it('does not start a sentence if the app backgrounds while fetching its recording', async () => {
+  jest.useFakeTimers();
+  const publication = await apiClient.getPublication('token', 'pub-release-a');
+  let resolve!: (result: typeof publication) => void;
+  jest.mocked(apiClient.getPublication).mockReturnValueOnce(new Promise(done => { resolve = done; }));
+  await render();
+  await act(async () => button("I don't remember first").props.onPress());
+  await act(async () => { jest.advanceTimersByTime(200); });
+  AppState.currentState = 'background';
+  await act(async () => resolve(publication));
+  expect(mockAudio.play).toHaveBeenCalledTimes(1);
+});
