@@ -298,3 +298,75 @@ it('stops queued library preparation when leaving and retries failed clips on de
   expect(state.error).toBeNull(); expect(state.playing).toBe(true);
   expect(prepareAudio).toHaveBeenCalledTimes(3);
 });
+
+it('retires a failed Reading player so tapping the same word gets a working player', async () => {
+  const clip = wordClipSteps(sentenceFixture.occurrences[3]);
+  engine.warm([clip], 0, 'pub'); await flush();
+  mockClips[0].play.mockImplementationOnce(() => { throw new Error('Player unavailable'); });
+  await engine.play(clip, 0, 'pub');
+  expect(state.error).toContain('Player unavailable');
+  expect(state.canResume).toBe(false);
+  expect(mockClips[0].destroyed).toBe(true);
+  await engine.play(clip, 0, 'pub');
+  expect(mockClips[1].playing).toBe(true);
+  expect(state.error).toBeNull();
+});
+
+it('resumes a paused Reading clip in place and leaves it finished after backgrounding', async () => {
+  const clip = readingTapSteps(sentenceFixture, sentenceFixture.occurrences[2]);
+  await engine.play(clip, 0, 'pub');
+  await jest.advanceTimersByTimeAsync(150);
+  engine.pause();
+  const paused = mockClips[0].currentTime;
+  await jest.advanceTimersByTimeAsync(500);
+  expect(mockClips[0].currentTime).toBe(paused);
+  expect(state.canResume).toBe(true);
+  await engine.resume();
+  expect(mockClips[0].currentTime).toBe(paused);
+  await jest.advanceTimersByTimeAsync(300);
+  engine.pause();
+  expect(state.canResume).toBe(false);
+});
+
+it('starts a local Reading clip at zero without waiting for a delayed loaded flag', async () => {
+  const clip = readingTapSteps(sentenceFixture, sentenceFixture.occurrences[2]);
+  engine.warm([clip], 0, 'pub'); await flush();
+  mockClips[0].isLoaded = false;
+  const started = engine.play(clip, 0, 'pub');
+  expect(mockClips[0].play).toHaveBeenCalledTimes(1);
+  await started;
+});
+
+it('preserves the current player and the highest priority warm plans in the three-player pool', async () => {
+  const clips: PlaybackStep[][] = steps(4).map(step => [{ ...step, preview: true }]);
+  await engine.play(clips[0], 0, 'pub');
+  engine.warm(clips.slice(1), 0, 'pub'); await flush();
+  expect(mockClips[0].playing).toBe(true);
+  expect(mockClips).toHaveLength(3);
+  const started = engine.play(clips[1], 0, 'pub');
+  expect(mockClips[1].playing).toBe(true);
+  await started;
+});
+
+it('keeps the latest Reading tap playing if a previous clip fails later', async () => {
+  let reject!: (error: Error) => void;
+  jest.mocked(prepareAudio).mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+  const first = engine.play(readingTapSteps(sentenceFixture, sentenceFixture.occurrences[0]), 0, 'pub');
+  await flush();
+  await engine.play(wordClipSteps(sentenceFixture.occurrences[3]), 0, 'pub');
+  reject(new Error('Stale request')); await first;
+  expect(mockClips[0].playing).toBe(true);
+  expect(state.error).toBeNull();
+});
+
+it('recovers when a local preview accepts Play but its clock never starts', async () => {
+  const clip = wordClipSteps(sentenceFixture.occurrences[3]);
+  engine.warm([clip], 0, 'pub'); await flush();
+  mockClips[0].play.mockImplementationOnce(() => undefined);
+  await engine.play(clip, 0, 'pub');
+  await jest.advanceTimersByTimeAsync(3200);
+  expect(state.playing).toBe(false);
+  expect(state.error).toContain('Tap the word to retry');
+  await engine.play(clip, 0, 'pub');
+  expect(mockClips[1].playing).toBe(true);
+});

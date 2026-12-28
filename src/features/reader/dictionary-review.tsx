@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useAudioPlayer } from 'expo-audio';
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Animated, AppState, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { apiClient } from '@/src/shared/api/client';
 import { palette } from '@/src/shared/theme';
 import { ScreenContainer } from '@/src/shared/ui/screen-container';
@@ -56,6 +56,7 @@ export function DictionaryReview({text, settings, userId, token, onReview, onBac
   const [requested, setRequested] = useState('');
   const [notice, setNotice] = useState('');
   const [pending, setPending] = useState(false);
+  const [nextSentence, setNextSentence] = useState<LibraryWord | null>(null);
   const [missElapsed, setMissElapsed] = useState(false);
   const opacity = useRef(new Animated.Value(0)).current;
   const list = useRef<ScrollView>(null);
@@ -72,10 +73,11 @@ export function DictionaryReview({text, settings, userId, token, onReview, onBac
     const y = index === start ? 0 : positions.current[index - start] ?? 0;
     list.current?.scrollTo({y: Math.max(0, y - 96), animated: index !== start});
   }, [index, start]);
-  const plans = useMemo(() => page.map(wordPlayback), [page]);
-  const {preload, warm, stop} = audio;
+  // Keep the first two words of the next page in the same look-ahead window.
+  const plans = useMemo(() => words.slice(start, start + PAGE + 2).map(wordPlayback), [words, start]);
+  const {preload, warm, stop, play} = audio;
   useFocusEffect(useCallback(() => preload(plans), [plans, preload]));
-  useEffect(() => { warm(plans.slice(index - start, index - start + 3)); }, [plans, index, start, warm]);
+  useEffect(() => { if (index >= 0) warm(plans.slice(index - start, index - start + 3)); }, [plans, index, start, warm]);
   const fetchText = useCallback(async () => {
     const result = await apiClient.getPublication(token, text.publicationId);
     return result.manifest.texts.find(item => item.textReleaseId === text.textReleaseId);
@@ -87,38 +89,54 @@ export function DictionaryReview({text, settings, userId, token, onReview, onBac
     void source.current.then(value => {if(active) setPublicationText(value);});
     return () => {active = false;};
   }, [fetchText]);
-  useFocusEffect(useCallback(() => () => { ticket.current++; }, []));
-  function cancel() {
-    ticket.current++; stop(); setPending(false); setRequested('');
-  }
-  async function listen(word: LibraryWord, mode: 'word' | 'sentence' | 'both') {
+  const cancel = useCallback(() => {
+    ticket.current++; stop(); setPending(false); setRequested(''); setNextSentence(null);
+  }, [stop]);
+  useFocusEffect(useCallback(() => {
+    const listener = AppState.addEventListener('change', state => {
+      if (state !== 'active') cancel();
+    });
+    return () => { listener.remove(); cancel(); };
+  }, [cancel]));
+  const listen = useCallback(async (word: LibraryWord, mode: 'word' | 'sentence' | 'both') => {
     const current = ++ticket.current;
-    if (mode !== 'word') stop();
+    setNextSentence(mode === 'both' ? word : null);
     setRequested(word.occurrence.id); setNotice(''); setPending(true);
-    const steps = mode === 'sentence' ? [] : wordPlayback(word);
     try {
-      if (mode !== 'word') {
+      if (mode === 'sentence') {
+        stop();
         const publication = await (source.current ??= fetchText().catch(() => undefined));
-        if (ticket.current !== current) return;
+        if (ticket.current !== current || (AppState.currentState && AppState.currentState !== 'active')) return;
         if (publication) setPublicationText(publication);
         const sentence = publication && reviewContext(publication, word).steps;
-        if (!sentence?.length) {
+        if (sentence?.length) await play(sentence, 0, word.publicationId);
+        else {
           source.current = null;
           setNotice('Sentence audio unavailable. Tap to try again.');
-        } else if (mode === 'both') {
-          // One continuous drill track avoids seeking past the word when the
-          // sentence starts earlier on the original narration timeline.
-          steps.push(...sentence.map((step, i) => ({...step, segmentId: undefined, channel: 'drill' as const, pauseBefore: i === 0})));
-        } else steps.push(...sentence);
+        }
+      } else {
+        const steps = wordPlayback(word);
+        if (steps.length) await play(steps, 0, word.publicationId);
+        else { stop(); setNotice('Word audio unavailable.'); }
       }
-      if (steps.length) await audio.play(steps, mode === 'both' ? 180 : 0, word.publicationId);
-      else if (mode !== 'sentence') setNotice('Word audio unavailable.');
     } catch {
       if (ticket.current === current) setNotice('Could not play audio. Try again.');
     } finally {
       if (ticket.current === current) setPending(false);
     }
-  }
+  }, [fetchText, play, stop]);
+  // Pronounce the warm word immediately. Slow or broken sentence audio must
+  // never prevent it from playing, and a new tap cancels this follow-up.
+  useEffect(() => {
+    if (!nextSentence || pending || audio.playing || audio.loading) return;
+    const current = ticket.current;
+    const timer = setTimeout(() => {
+      if (ticket.current !== current) return;
+      if (AppState.currentState && AppState.currentState !== 'active') setNextSentence(null);
+      else void listen(nextSentence, 'sentence');
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [nextSentence, pending, audio.playing, audio.loading, listen]);
   const finish = useCallback((word: LibraryWord, status: Answer) => {
     setAnswers(prev => ({...prev, [word.occurrence.id]: status}));
     onReview(word, status);
@@ -142,9 +160,9 @@ export function DictionaryReview({text, settings, userId, token, onReview, onBac
     return () => clearTimeout(timer);
   }, [phase]);
   useEffect(() => {
-    if (active && phase === 'miss' && missElapsed && !pending && !audio.loading && !audio.playing && !context)
+    if (active && phase === 'miss' && missElapsed && !nextSentence && !pending && !audio.loading && !audio.playing && !context)
       finish(active, 'LEARNING');
-  }, [active, phase, missElapsed, pending, audio.loading, audio.playing, context, finish]);
+  }, [active, phase, missElapsed, nextSentence, pending, audio.loading, audio.playing, context, finish]);
   function remember() {
     if (phase === 'confirm') return finish(active, 'LEARNED');
     if (phase !== 'ready') return;

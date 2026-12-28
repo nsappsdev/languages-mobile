@@ -1,5 +1,7 @@
+import { AppState } from 'react-native';
 import React from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
+import { apiClient } from '@/src/shared/api/client';
 import { WordsScreen } from '../words-screen';
 import { saveReaderChanges } from '../state-store';
 import { fixture } from '../testing/fixture';
@@ -12,7 +14,7 @@ jest.mock('expo-router', () => ({ useRouter: () => ({ push: jest.fn(), replace: 
 }));
 jest.mock('@/src/shared/auth/session-context', () => ({ useSession: () => mockSession }));
 jest.mock('@/src/shared/api/client', () => ({ apiClient: {
-  getWords: jest.fn(), getPublication: async () => ({ manifest: { texts: [jest.requireActual('../testing/fixture').fixture] } }),
+  getWords: jest.fn(), getPublication: jest.fn(async () => ({ manifest: { texts: [jest.requireActual('../testing/fixture').fixture] } })),
 } }));
 const mockChime = { play: jest.fn(), seekTo: jest.fn(async () => undefined) };
 jest.mock('expo-audio', () => ({useAudioPlayer: () => mockChime}));
@@ -43,6 +45,7 @@ const order = () => buttons().filter(node => /^Play word /.test(node.props.acces
 const render = () => act(async () => { renderer = create(<WordsScreen />); });
 const refresh = () => act(async () => renderer.update(<WordsScreen />));
 beforeEach(() => {
+  AppState.currentState = 'active';
   jest.clearAllMocks(); mockParams = { textReleaseId: 'release-a' };
   Object.assign(mockAudio, { playing: false, loading: false, error: null });
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -85,9 +88,14 @@ it('plays word then context on a miss and waits for playback before advancing', 
   mockAudio.playing = true;
   await act(async () => button("I don't remember first").props.onPress());
   expect(button("I don't remember first").props.accessibilityState.selected).toBe(true);
-  expect(mockAudio.play).toHaveBeenCalledWith([expect.objectContaining({asset: fixture.occurrences[1].learning!.clip}),
-    expect.objectContaining({asset: fixture.narration, startSample:0, endSample:900})],180,'pub-release-a');
+  expect(mockAudio.play).toHaveBeenCalledWith([expect.objectContaining({asset: fixture.occurrences[1].learning!.clip})],0,'pub-release-a');
   await act(async () => { jest.advanceTimersByTime(1000); });
+  expect(saveReaderChanges).not.toHaveBeenCalled();
+  expect(mockAudio.play).toHaveBeenCalledTimes(1);
+  mockAudio.playing = false; await refresh();
+  mockAudio.playing = true;
+  await act(async () => { jest.advanceTimersByTime(180); });
+  expect(mockAudio.play).toHaveBeenLastCalledWith([expect.objectContaining({asset: fixture.narration, startSample:0, endSample:900})],0,'pub-release-a');
   expect(saveReaderChanges).not.toHaveBeenCalled();
   mockAudio.playing = false; await refresh();
   expect(saveReaderChanges).toHaveBeenCalledWith('user', [expect.objectContaining({status:'LEARNING'})]);
@@ -199,15 +207,74 @@ it('uses the global reveal delay and fade duration', async () => {
 it.each([[true, false], [false, true]])(
   'applies sentence playback independently for misses (%s) and long presses (%s)',
   async (afterMiss, onHold) => {
+    jest.useFakeTimers();
     mockResource.settings = { libraryPlaySentenceAfterMiss: afterMiss, libraryPlaySentenceOnLongPress: onHold };
     await render();
     await act(async () => button('Play word first').props.onLongPress());
     expect(mockAudio.play).toHaveBeenCalledTimes(onHold ? 1 : 0);
     await act(async () => button('Close').props.onPress());
     await act(async () => button("I don't remember first").props.onPress());
-    const [steps] = mockAudio.play.mock.calls.at(-1)!;
-    expect(steps.map(step => step.asset)).toEqual([
+    await act(async () => { jest.advanceTimersByTime(180); });
+    expect(mockAudio.play.mock.calls.slice(onHold ? 1 : 0).flatMap(([steps]) => steps.map(step => step.asset))).toEqual([
       fixture.occurrences[1].learning!.clip, ...(afterMiss ? [fixture.narration] : []),
     ]);
   },
 );
+
+it('starts a miss immediately during a stalled sentence lookup and cancels the follow-up on another tap', async () => {
+  jest.useFakeTimers();
+  jest.mocked(apiClient.getPublication).mockReturnValueOnce(new Promise(() => {}));
+  await render();
+  await act(async () => button("I don't remember first").props.onPress());
+  expect(mockAudio.play).toHaveBeenCalledWith([expect.objectContaining({occurrenceId: 'first'})], 0, 'pub-release-a');
+  await act(async () => button('Play word later').props.onPress());
+  await act(async () => { jest.advanceTimersByTime(950); });
+  expect(mockAudio.play).toHaveBeenCalledTimes(2);
+  expect(mockAudio.play).toHaveBeenLastCalledWith([expect.objectContaining({occurrenceId: 'later'})], 0, 'pub-release-a');
+  expect(button('I remember later').props.disabled).toBe(false);
+});
+
+it('keeps the next clips ready across three pages, even after an unavailable word', async () => {
+  jest.useFakeTimers();
+  mockResource.settings = {libraryPlaySentenceAfterMiss:false};
+  mockResource.words = Array.from({length:30}, (_,i) => {
+    const word = makeWord('item'+i, 1);
+    word.occurrence.charStart = i * 10;
+    if (i === 14) word.occurrence.learning = null;
+    return word;
+  });
+  await render();
+  for (let i = 0; i < 30; i++) {
+    const warm = mockAudio.warm.mock.calls.at(-1)![0] as PlaybackStep[][];
+    expect(warm.flat().map(step => step.occurrenceId)).toEqual(
+      mockResource.words.slice(i, i+3).filter(word => word.occurrence.learning).map(word => word.occurrence.id));
+    await act(async () => button("I don't remember item"+i).props.onPress());
+    if (i === 14) expect(renderer.root.findAll(node => node.props.children === 'Word audio unavailable.').length).toBeGreaterThan(0);
+    else expect(mockAudio.play).toHaveBeenLastCalledWith([expect.objectContaining({occurrenceId: 'item'+i})], 0, 'pub-release-a');
+    await act(async () => { jest.advanceTimersByTime(950); });
+  }
+  expect(mockAudio.play).toHaveBeenCalledTimes(29);
+  expect(saveReaderChanges).toHaveBeenCalledTimes(30);
+});
+
+it('does not start a queued sentence when the app is in the background', async () => {
+  jest.useFakeTimers();
+  await render();
+  await act(async () => button("I don't remember first").props.onPress());
+  AppState.currentState = 'background';
+  await act(async () => { jest.advanceTimersByTime(200); });
+  expect(mockAudio.play).toHaveBeenCalledTimes(1);
+});
+
+it('does not start a sentence if the app backgrounds while fetching its recording', async () => {
+  jest.useFakeTimers();
+  const publication = await apiClient.getPublication('token', 'pub-release-a');
+  let resolve!: (result: typeof publication) => void;
+  jest.mocked(apiClient.getPublication).mockReturnValueOnce(new Promise(done => { resolve = done; }));
+  await render();
+  await act(async () => button("I don't remember first").props.onPress());
+  await act(async () => { jest.advanceTimersByTime(200); });
+  AppState.currentState = 'background';
+  await act(async () => resolve(publication));
+  expect(mockAudio.play).toHaveBeenCalledTimes(1);
+});
