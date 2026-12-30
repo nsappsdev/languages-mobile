@@ -50,6 +50,11 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     const upstreamSignal = init.signal;
     let timedOut = false;
     const abortFromUpstream = () => controller.abort();
+    // Some native transports stop delivering data after abort without ever
+    // settling the body promise. Release callers waiting on that shared clip.
+    const interrupted = new Promise<never>((_, reject) => {
+      controller.signal.addEventListener('abort', () => reject(new Error('Request aborted')), { once: true });
+    });
 
     if (upstreamSignal?.aborted) {
       abortFromUpstream();
@@ -71,19 +76,29 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     }
 
     let response: Response;
+    let text: string;
     try {
       const url = `${API_BASE_URL}${path}`;
       const requestInit = { ...init, headers, signal: controller.signal };
-      if (responseType === 'bytes') {
-        const { fetch: expoFetch } = await import('expo/fetch');
-        response = await expoFetch(url, requestInit);
-      } else {
-        response = await fetch(url, requestInit);
+      // Keep Expo's native transport lazy on web and in non-native runtimes.
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const send = responseType === 'bytes' ? (require('expo/fetch') as typeof import('expo/fetch')).fetch : fetch;
+      response = await Promise.race([send(url, requestInit), interrupted]);
+      // Headers can arrive well before the WAV. Use one deadline for the
+      // entire transfer and end it before any token refresh and retry.
+      if (response.ok && responseType === 'blob') {
+        return await Promise.race([response.blob(), interrupted]) as T;
       }
+      if (response.ok && responseType === 'bytes') {
+        const native = response as Response & { bytes(): Promise<Uint8Array> };
+        return await Promise.race([native.bytes(), interrupted]) as T;
+      }
+      text = await Promise.race([response.text(), interrupted]);
     } catch {
       if (timedOut) {
         throw new ApiError('Request timed out. Check your connection and try again.', 0, 'TIMEOUT');
       }
+      if (controller.signal.aborted) throw new ApiError('Request cancelled.', 0, 'ABORTED');
       throw new ApiError(
         `Network request failed. Cannot reach ${API_BASE_URL}. Ensure backend is running and reachable from this device.`,
         0,
@@ -93,11 +108,6 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
       upstreamSignal?.removeEventListener('abort', abortFromUpstream);
     }
 
-    if (response.ok && responseType === 'blob') return await response.blob() as T;
-    if (response.ok && responseType === 'bytes') {
-      return await (response as Response & { bytes(): Promise<Uint8Array> }).bytes() as T;
-    }
-    const text = await response.text();
     const payload = text ? tryParseJson(text) : null;
 
     if (!response.ok) {
@@ -244,14 +254,14 @@ export const apiClient = {
       method: 'PUT', token, body: JSON.stringify(body),
     });
   },
-  getReaderAudio(token: string, publicationId: string, assetId: string) {
+  getReaderAudio(token: string, publicationId: string, assetId: string, signal?: AbortSignal) {
     return request<Blob>(`/learner/audio-assets/${encodeURIComponent(assetId)}/content?publicationId=${encodeURIComponent(publicationId)}`, {
-      token, responseType: 'blob', cache: 'no-store',
+      token, responseType: 'blob', cache: 'no-store', signal,
     });
   },
-  getReaderAudioBytes(token: string, publicationId: string, assetId: string) {
+  getReaderAudioBytes(token: string, publicationId: string, assetId: string, signal?: AbortSignal) {
     return request<Uint8Array>(`/learner/audio-assets/${encodeURIComponent(assetId)}/content?publicationId=${encodeURIComponent(publicationId)}`, {
-      token, responseType: 'bytes', cache: 'no-store',
+      token, responseType: 'bytes', cache: 'no-store', signal,
     });
   },
   getSettings(token: string) {

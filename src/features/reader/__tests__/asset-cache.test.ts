@@ -82,3 +82,14 @@ it('removes a truncated native download and allows a clean retry', async () => {
   await expect(readerAudio('token', 'user-a', 'pub-a', asset)).resolves.toMatch(/\.wav$/);
   expect(fetchAudioBytes).toHaveBeenCalledTimes(2);
 });
+it('rechecks native files, sharing a single replacement if the OS evicted the recording', async () => {
+  mockPlatformOS = 'android';
+  const load = () => readerAudio('token', 'user-a', 'pub-a', asset);
+  const uri = await load();
+  await expect(load()).resolves.toBe(uri);
+  expect(fetchAudioBytes).toHaveBeenCalledTimes(1);
+  mockFiles.delete(uri);
+  await expect(Promise.all([load(), load()])).resolves.toEqual([uri, uri]);
+  expect(fetchAudioBytes).toHaveBeenCalledTimes(2);
+  expect(mockFiles.get(uri)?.byteLength).toBe(asset.byteLength);
+});

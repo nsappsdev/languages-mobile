@@ -90,11 +90,14 @@ export async function readerAudio(token: string, userId: string, publicationId: 
   let origin = 'network';
   const key = assetCacheKey(userId, publicationId, asset);
   const existing = assets.get(key);
-  if (existing) {
-    const held = memorySizes.get(key);
+  const held = memorySizes.get(key);
+  // Pending reads are shared. A resolved native URI is only a hint because
+  // the OS can purge files in the cache directory while the app is open.
+  if (existing && (!held || Platform.OS === 'web')) {
     if (held) { memorySizes.delete(key); memorySizes.set(key, held); }
     return existing;
   }
+  memorySizes.delete(key);
   const generation = epoch;
   const load = async () => {
     const target = root ? `${root}${key}.wav` : null;
@@ -141,7 +144,9 @@ export async function readerAudio(token: string, userId: string, publicationId: 
     if (generation !== epoch) throw new Error('Session changed');
     if (__DEV__) console.info('[reader-audio] source', JSON.stringify({ assetId: asset.id, cache: origin, elapsedMs: Date.now() - began, bytes: asset.byteLength }));
     memorySizes.set(key, { uri, bytes: asset.byteLength });
-    trimMemory(); trimDisk(generation); return uri;
+    trimMemory();
+    if (!held || origin !== 'device') trimDisk(generation);
+    return uri;
   }).catch(error => {
     if (assets.get(key) === promise) assets.delete(key);
     throw error;
