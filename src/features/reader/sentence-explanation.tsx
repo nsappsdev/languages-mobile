@@ -1,4 +1,4 @@
-import { Ionicons } from '@expo/vector-icons';
+import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { controlSize, layout, palette, radii, spacing, typography } from '@/src/shared/theme';
@@ -6,19 +6,23 @@ import { controlSize, layout, palette, radii, spacing, typography } from '@/src/
 export type SentenceNote = { sentence: string; explanation: string; number: number };
 export type OpenNote = { note: SentenceNote; x: number; y: number };
 
-const badgeSize = 30;
+const badgeSize = 18;
 
-export function ExplanationButton({ note, wordCenterFromBottom, onOpen }: {
-  note: SentenceNote; wordCenterFromBottom: number; onOpen?: (item: OpenNote) => void;
+function QuestionBubble() {
+  return <MaterialCommunityIcons name="chat-question-outline" size={badgeSize} color={palette.primary} style={styles.question} accessible={false} />;
+}
+
+export function ExplanationButton({ note, superscriptCenter, onOpen }: {
+  note: SentenceNote; superscriptCenter: number; onOpen?: (item: OpenNote) => void;
 }) {
   const disabled = !onOpen;
-  const marginBottom = Math.max(0, wordCenterFromBottom - badgeSize / 2);
+  const marginBottom = Math.max(0, superscriptCenter - badgeSize / 2);
   return <Pressable accessibilityRole="button" accessibilityLabel={`Explain sentence ${note.number}`}
     accessibilityState={{ disabled }} disabled={disabled}
     onPress={({ nativeEvent }) => onOpen?.({ note, x: nativeEvent.pageX, y: nativeEvent.pageY })}
     style={({ pressed }) => [styles.trigger, disabled && styles.disabled, pressed && styles.pressed]}>
     <View style={[styles.icon, { marginBottom }]}>
-      <Ionicons name="chatbubble-ellipses-outline" size={19} color={palette.primaryStrong} accessible={false} />
+      <QuestionBubble />
     </View>
   </Pressable>;
 }
@@ -53,7 +57,7 @@ export function SentenceExplanation({ item, onClose }: { item: OpenNote; onClose
         <View style={styles.bubble}>
           {anchored ? <View pointerEvents="none" style={[styles.tip, { left: tip }, up ? { bottom: -7 } : { top: -7 }]} /> : null}
           <View style={styles.header}>
-            <Ionicons name="chatbubble-ellipses-outline" size={18} color={palette.primary} accessible={false} />
+            <QuestionBubble />
             <Text accessibilityRole="header" style={styles.title}>Explanation</Text>
             <Pressable accessibilityRole="button" accessibilityLabel="Close explanation" onPress={onClose}
               style={({ pressed }) => [styles.close, pressed && styles.pressed]}>
@@ -76,7 +80,8 @@ const styles = StyleSheet.create({
   // Keep the badge beside the punctuation and leave the spare tap area after it.
   trigger: { alignSelf: 'stretch', justifyContent: 'flex-end', alignItems: 'flex-start', paddingStart: 2,
     width: controlSize.minimumTarget, minHeight: controlSize.minimumTarget },
-  icon: { width: badgeSize, height: badgeSize, borderRadius: radii.full, alignItems: 'center', justifyContent: 'center', backgroundColor: palette.primarySoft },
+  icon: { width: badgeSize, height: badgeSize, alignItems: 'center', justifyContent: 'center' },
+  question: { transform: [{ scaleY: 1.2 }] },
   disabled: { opacity: 0.45 },
   pressed: { opacity: 0.65 },
   layer: { flex: 1, backgroundColor: palette.scrim },

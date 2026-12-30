@@ -80,7 +80,7 @@ const scrollPassage = (y: number) => act(async () => {
 const returnUp = () => button('accessibilityLabel', 'Scroll up to current word');
 const returnDown = () => button('accessibilityLabel', 'Scroll down to current word');
 
-it('places the explanation beside the period without shrinking its tap target', async () => {
+it('places a superscript question bubble after the period without shrinking its tap target', async () => {
   const original = mockResource.response;
   try {
     mockResource.response = { ...response, manifest: { ...response.manifest, texts: [{
@@ -90,6 +90,13 @@ it('places the explanation beside the period without shrinking its tap target', 
     const endWord = renderer.root.findByProps({ testID: 'reader-word-cat1' });
     expect(endWord.findAll(node => node.props.children === '.').length).toBeGreaterThan(0);
     const trigger = button('accessibilityLabel', 'Explain sentence 1');
+    const icon = trigger.findByProps({ name: 'chat-question-outline' });
+    expect(icon.props.size).toBe(18);
+    const badge = trigger.find(node => Array.isArray(node.props.style) && StyleSheet.flatten(node.props.style)?.width === 18);
+    const fontScale = Dimensions.get('window').fontScale;
+    const lineCenter = 4 + 27 * fontScale / 2;
+    const iconCenter = StyleSheet.flatten(badge.props.style).marginBottom + icon.props.size / 2;
+    expect(iconCenter - lineCenter).toBeCloseTo(settings.mainTextFontSize * fontScale / 2);
     expect(StyleSheet.flatten(trigger.props.style({ pressed: false }))).toMatchObject({
       alignItems: 'flex-start', paddingStart: 2, width: 44, minHeight: 44,
     });
@@ -283,7 +290,7 @@ it('can pause, resume and cancel a tapped Reading sentence without starting narr
   await pressControl('Pause narration');
   expect(mockAudio.pause).toHaveBeenCalledTimes(1);
   mockAudio.playing = false; mockAudio.canResume = true; await refresh();
-  await pressControl('Play narration');
+  await pressControl('Resume narration');
   expect(mockAudio.resume).toHaveBeenCalledTimes(1);
   mockAudio.canResume = false; mockAudio.loading = true; await refresh();
   await pressControl('Cancel loading audio');

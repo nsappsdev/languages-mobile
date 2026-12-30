@@ -187,14 +187,17 @@ function ReadingWorkspace({ response, settings, fontNotice }: { response: Reader
     if (reading) audio.setSample(listeningSample.current);
     setMode(next);
   };
+  // Read taps always play a clip. Keep this unused action stable so showing
+  // Pause or Resume doesn't force every memoized word to render again.
+  const canMarkWords = !reading && !audio.playing && !audio.loading;
   const toggleUnknown = useCallback((occurrence: ReaderOccurrence) => {
-    if (!occurrence.learning || !user || audio.playing || audio.loading) return;
+    if (!occurrence.learning || !user || !canMarkWords) return;
     const key = wordKey(text.textReleaseId, occurrence.id);
     const status = nextUnknownStatus(states[key]);
     setStates(previous => ({ ...previous, [key]: status }));
     void saveReaderChange(user.id, { kind: 'word', publicationId: response.publicationId, textReleaseId: text.textReleaseId,
       occurrenceId: occurrence.id, status, clientUpdatedAt: readerTimestamp() });
-  }, [audio.loading, audio.playing, response.publicationId, states, text.textReleaseId, user]);
+  }, [canMarkWords, response.publicationId, states, text.textReleaseId, user]);
   const [finishing, setFinishing] = useState(false);
   const [activating, setActivating] = useState(false);
   const [openNote, setOpenNote] = useState<OpenNote | null>(null);
@@ -319,7 +322,7 @@ function ReadingWorkspace({ response, settings, fontNotice }: { response: Reader
         <View style={styles.playButton}><Action
           title={audio.loading ? 'Cancel loading' : audio.playing ? 'Pause' : audio.canResume ? 'Resume' : 'Play'}
           icon={audio.loading ? 'close' : audio.playing ? 'pause' : 'play'}
-          label={audio.loading ? 'Cancel loading audio' : audio.playing ? 'Pause narration' : 'Play narration'}
+          label={audio.loading ? 'Cancel loading audio' : audio.playing ? 'Pause narration' : audio.canResume ? 'Resume narration' : 'Play narration'}
           disabled={reading && !audio.playing && !audio.loading && !audio.canResume}
           onPress={() => {
             if (audio.playing || audio.loading) audio.pause();
@@ -481,10 +484,12 @@ const ReaderWordToken = memo(function ReaderWordToken({ occurrence, word, leadin
   // Keep punctuation and the icon on one line, with independent hit targets.
   // The top-level layout stays relative to the passage for the return arrow.
   if (!note) return wordButton;
+  // Raise the marker half an em above the line center, including font scaling.
+  const { lineHeight, fontSize } = passageType(settings);
   return <View onLayout={measure} style={styles.sentenceEnd}>
     {wordButton}
     <ExplanationButton note={note} onOpen={onOpenNote}
-      wordCenterFromBottom={(settings.readingRowGap ?? 4) + passageType(settings).lineHeight * fontScale / 2} />
+      superscriptCenter={(settings.readingRowGap ?? 4) + (lineHeight + fontSize) * fontScale / 2} />
   </View>;
 });
 
