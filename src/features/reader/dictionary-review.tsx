@@ -62,6 +62,7 @@ export function DictionaryReview({text, settings, userId, token, onReview, onBac
   const list = useRef<ScrollView>(null);
   const positions = useRef<number[]>([]);
   const ticket = useRef(0);
+  const lastClip = useRef<{ word: LibraryWord; mode: 'word' | 'sentence' } | null>(null);
   const shuffled = order?.shuffled;
   const words = order?.words ?? text.words;
   const index = words.findIndex(w => !answers[w.occurrence.id]);
@@ -90,6 +91,8 @@ export function DictionaryReview({text, settings, userId, token, onReview, onBac
     return () => {active = false;};
   }, [fetchText]);
   const cancel = useCallback(() => {
+    lastClip.current = null;
+    setNotice('');
     ticket.current++; stop(); setPending(false); setRequested(''); setNextSentence(null);
   }, [stop]);
   useFocusEffect(useCallback(() => {
@@ -100,6 +103,7 @@ export function DictionaryReview({text, settings, userId, token, onReview, onBac
   }, [cancel]));
   const listen = useCallback(async (word: LibraryWord, mode: 'word' | 'sentence' | 'both') => {
     const current = ++ticket.current;
+    lastClip.current = { word, mode: mode === 'sentence' ? 'sentence' : 'word' };
     setNextSentence(mode === 'both' ? word : null);
     setRequested(word.occurrence.id); setNotice(''); setPending(true);
     try {
@@ -187,6 +191,7 @@ export function DictionaryReview({text, settings, userId, token, onReview, onBac
   const busy = phase === 'miss' || phase === 'revealing' || phase === 'waiting';
   const yes = phase !== 'ready' && phase !== 'miss';
   const replay = (w: LibraryWord) => { void listen(w,'word'); };
+  const retryAudio = !!audio.error && !pending && !audio.loading && !audio.playing;
   return <ScreenContainer>
     <View style={s.bar}>
       <Pressable accessibilityRole="button" accessibilityLabel="Back to Library" onPress={onBack} style={s.icon}>
@@ -244,20 +249,25 @@ export function DictionaryReview({text, settings, userId, token, onReview, onBac
           </View>;
         })}
       </ScrollView>
-      <Text style={s.help}>Hold a word to open its sentence</Text>
+      {retryAudio && !context ? <Pressable accessibilityRole="button" accessibilityLabel="Retry audio"
+        hitSlop={6} onPress={() => {
+          const clip = lastClip.current;
+          if (clip) void listen(clip.word, clip.mode);
+        }}>
+        <Text style={s.help}>Tap to retry audio</Text>
+      </Pressable> : <Text accessibilityLiveRegion="polite" style={s.help}>{notice || 'Hold a word to open its sentence'}</Text>}
     </> : <View style={s.complete}>
       <Ionicons name="checkmark-circle" size={52} color={palette.success} />
       <Text style={ui.title}>Review complete</Text>
       <Text style={ui.subtitle}>{Object.values(answers).filter(a => a === 'LEARNED').length} recalled · {Object.values(answers).filter(a => a === 'LEARNING').length} to practice</Text>
       <Action title="Back to Library" onPress={onBack} />
     </View>}
-    {(notice || audio.error) ? <Text accessibilityRole="alert" style={ui.notice}>{notice || audio.error}</Text> : null}
     <SyncNotice />
     {context && <ReviewSheet title={context.occurrence.text} close={() => {cancel(); setContext(null);}}>
       <Text style={s.sentence}>{publicationText ? reviewContext(publicationText, context).label : context.sentence}</Text>
       <Text style={ui.subtitle}>{context.meanings.join('\n')}</Text>
-      {!!(notice || audio.error) && <Text style={ui.notice}>{notice || audio.error}</Text>}
-      <Action title={audio.playing ? 'Stop sentence' : 'Play sentence'} onPress={() => audio.playing ? cancel() : void listen(context,'sentence')} />
+      {notice ? <Text style={s.help}>{notice}</Text> : null}
+      <Action title={audio.playing ? 'Stop sentence' : retryAudio ? 'Retry sentence' : 'Play sentence'} onPress={() => audio.playing ? cancel() : void listen(context,'sentence')} />
     </ReviewSheet>}
   </ScreenContainer>;
 }

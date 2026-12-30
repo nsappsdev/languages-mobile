@@ -20,11 +20,11 @@ type Session = {
   queue: Queued[]; next: number; startIndex: number; player?: Player;
   ready: Promise<void>; filling?: Promise<void>; removeListeners: (() => void)[];
   destroyed: boolean; mutating: boolean; waiting: boolean; started: boolean; failure?: Error;
-  completed: boolean;
 };
 const LOOK_AHEAD = 2;
 const MAX_SESSIONS = 3;
 const MAX_PREPARED_BYTES = 64 * 1024 * 1024;
+const PREVIEW_START_TIMEOUT_MS = 1200;
 
 /** Sentence queues keep expensive preparation off the Play path. Mode switches
  * reuse prepared files and loaded queues; speech timing stays inside each WAV. */
@@ -41,9 +41,10 @@ export class SentencePlayback {
   private audioModeReady = false;
   private lastClock = -1;
   private lastMovement = 0;
-  private measurement?: { tappedAt: number; preparedAt: number; readyAt: number; from: number; cached: boolean };
+  private measurement?: { tappedAt: number; preparedAt: number; readyAt: number; from: number; cached: boolean; retry?: () => Promise<void> };
 
   constructor(private token: string, private userId: string, private onChange: (state: PlaybackState) => void) {}
+  updateToken(token: string) { this.token = token; }
   private emit(change: Partial<PlaybackState>) {
     const next = { ...this.state, ...change };
     const previous = this.state.repetition, repetition = next.repetition;
@@ -101,7 +102,7 @@ export class SentencePlayback {
     }
     if (existing) { this.sessions.delete(key); this.sessions.set(key, existing); return existing; }
     const session: Session = { key, segments, startIndex, pauseMs, publicationId, next: startIndex,
-      queue: [], ready: Promise.resolve(), removeListeners: [], destroyed: false, mutating: false, waiting: false, started: false, completed: false };
+      queue: [], ready: Promise.resolve(), removeListeners: [], destroyed: false, mutating: false, waiting: false, started: false };
     this.sessions.set(key, session);
     session.ready = (async () => {
       const head = await this.acquire(segments[startIndex], pauseMs, publicationId);
@@ -196,7 +197,7 @@ export class SentencePlayback {
     if (!this.wantsPlay) return;
     if (didFinish || (frame >= item.track.frameCount && index === session.queue.length - 1)) {
       if (item.index === session.segments.length - 1) {
-        this.wantsPlay = false; session.started = false; session.completed = true; this.active = undefined;
+        this.wantsPlay = false; session.started = false; this.active = undefined; this.measurement = undefined;
         player.pause(); clearInterval(this.timer);
         // Seek off Android's ENDED state now so a later tap needn't wait for
         // the player to become ready before it can seek.
@@ -214,17 +215,27 @@ export class SentencePlayback {
       session.mutating = true; playlist.remove(0); session.queue.shift()!.release(); session.mutating = false;
     }
     this.fill(session);
-    if (Date.now() - this.lastMovement > (playlist ? 20000 : 3000) && !session.filling)
+    const stallMs = playlist ? 20000 : this.measurement ? PREVIEW_START_TIMEOUT_MS : 3000;
+    if (Date.now() - this.lastMovement > stallMs && !session.filling)
       this.fail(new Error(playlist ? 'Audio paused while loading. Tap Resume to retry.' : 'Audio paused while loading. Tap the word to retry.'));
   }
   private fail(error: Error) {
-    // Failed preview players can stay unloaded permanently. Keep the verified
-    // source, but let the next tap construct a fresh player.
     const session = this.active;
     if (session?.segments[0].steps[0]?.preview) {
+      // A native player can accept Play without advancing its clock. Retry
+      // once, only before any audio has played, and recheck the cached file
+      // in case the OS evicted it after preparation.
+      const retry = this.measurement?.retry;
+      const key = segmentKey(session.segments[0], session.pauseMs, session.publicationId);
       this.halt();
       this.active = undefined;
       this.destroySession(session);
+      const entry = this.cached.get(key);
+      if (entry?.track && !entry.refs) {
+        this.cached.delete(key);
+        entry.track.dispose();
+      }
+      if (retry) return retry();
       this.emit({ playing: false, loading: false, canResume: false, occurrenceId: null, error: error.message });
       return;
     }
@@ -276,12 +287,18 @@ export class SentencePlayback {
     void run(); void run();
     return () => { cancelled = true; };
   }
-  async play(steps: PlaybackStep[], pauseMs: number, publicationId: string, sample = steps[0]?.narrationSample ?? 0) {
+  play(steps: PlaybackStep[], pauseMs: number, publicationId: string, sample = steps[0]?.narrationSample ?? 0) {
+    return this.start(steps, pauseMs, publicationId, sample, true);
+  }
+  private async start(steps: PlaybackStep[], pauseMs: number, publicationId: string, sample: number, allowRetry: boolean): Promise<void> {
     const tappedAt = Date.now(); this.halt();
+    if (this.state.error) this.emit({ error: null });
     if (!steps.length || this.lifetime.signal.aborted) { this.emit({ playing: false, loading: false }); return; }
     const ticket = ++this.generation;
     let session = this.getSession(steps, pauseMs, publicationId, sample);
-    if (session.failure && !session.player) { this.destroySession(session); session = this.getSession(steps, pauseMs, publicationId, sample); }
+    if (session.failure && !session.player) {
+      this.destroySession(session); session = this.getSession(steps, pauseMs, publicationId, sample);
+    }
     const warmed = !!session.player?.isLoaded;
     this.active = session; session.waiting = false; session.started = false; this.wantsPlay = true;
     try {
@@ -295,19 +312,27 @@ export class SentencePlayback {
       if (ticket !== this.generation || session.destroyed) return;
       const player = session.player!;
       const playlist = 'currentIndex' in player ? player : undefined;
-      const retryHint = playlist ? 'Tap Play to retry.' : 'Tap the word to retry.';
       // iOS rebuilds the queue even when skipTo targets its current item.
       if (playlist && playlist.currentIndex !== 0) playlist.skipTo(0);
       // Expo web can promote a preloaded media element after loadeddata has
       // already fired. Its known duration still allows an immediate seek.
-      const readyToSeek = () => player.isLoaded || (player.duration > 0 && (Platform.OS === 'web' || (!playlist && session.completed)));
+      const readyToSeek = () => player.isLoaded || (Platform.OS === 'web' && player.duration > 0);
       const track = session.queue[0].track, target = frameAtSample(track, sample) / track.sampleRate;
       // A local preview at its starting position needs no seek. Queue Play
       // on the tap itself, even if Expo hasn't emitted its loaded flag yet.
       const needsSeek = Math.abs(player.currentTime - target) > 0.005;
       if ((playlist || needsSeek) && !readyToSeek()) {
+        // On Android a finish event can arrive after a different tap has
+        // taken focus. The old player stays ENDED with isLoaded=false until
+        // it is rewound, so waiting here before rewinding would deadlock.
+        if (!playlist || (Platform.OS === 'android' && player.currentTime > 0.005)) {
+          if (!allowRetry) throw new Error('Audio could not restart.');
+          this.active = undefined;
+          this.destroySession(session);
+          return this.start(steps, pauseMs, publicationId, sample, false);
+        }
         this.emit({ sample, loading: true, playing: false });
-        await this.waitFor(readyToSeek, ticket, `Audio took too long to load. ${retryHint}`);
+        await this.waitFor(readyToSeek, ticket, 'Audio took too long to load. Tap Play to retry.');
       }
       if (ticket !== this.generation) return;
       if (Math.abs(player.currentTime - target) > 0.005) {
@@ -316,17 +341,18 @@ export class SentencePlayback {
         // the gesture path, while native still waits for its asynchronous seek.
         if (Platform.OS !== 'web' || Math.abs(player.currentTime - target) >= 0.025) {
           await seek;
-          await this.waitFor(() => Math.abs(player.currentTime - target) < 0.025, ticket, `Audio could not seek. ${retryHint}`);
+          await this.waitFor(() => Math.abs(player.currentTime - target) < 0.025, ticket, 'Audio could not seek.');
         } else void seek.catch(() => undefined);
       }
       if (ticket !== this.generation) return;
-      this.measurement = { tappedAt, preparedAt, readyAt: Date.now(), from: target, cached: warmed };
+      this.measurement = { tappedAt, preparedAt, readyAt: Date.now(), from: target, cached: warmed,
+        retry: !playlist && allowRetry ? () => this.start(steps, pauseMs, publicationId, sample, false) : undefined };
       this.lastMovement = Date.now(); this.lastClock = -1;
-      session.completed = false; session.started = true; player.play();
+      session.started = true; player.play();
       this.emit({ sample, playing: true, loading: false, canResume: false, heldOccurrenceId: undefined, repetition: undefined, occurrenceId: null, error: null });
       clearInterval(this.timer); this.timer = setInterval(() => this.update(session), 50); this.fill(session);
     } catch (error) {
-      if (ticket === this.generation && !this.lifetime.signal.aborted) this.fail(error instanceof Error ? error : new Error('Unable to play audio'));
+      if (ticket === this.generation && !this.lifetime.signal.aborted) return this.fail(error instanceof Error ? error : new Error('Unable to play audio'));
     }
   }
   private halt() {
@@ -357,7 +383,7 @@ export class SentencePlayback {
     this.emit({ error: null, playing: true, loading: false, canResume: false });
     clearInterval(this.timer); this.timer = setInterval(() => this.update(session), 50); this.fill(session);
   }
-  stop() { this.pause(); this.active = undefined; this.emit({ canResume: false, heldOccurrenceId: undefined, repetition: undefined }); }
+  stop() { this.pause(); this.active = undefined; this.emit({ canResume: false, heldOccurrenceId: undefined, repetition: undefined, error: null }); }
   dispose() {
     this.lifetime.abort(); this.pause();
     for (const session of [...this.sessions.values()]) this.destroySession(session);

@@ -234,6 +234,19 @@ it('starts a miss immediately during a stalled sentence lookup and cancels the f
   expect(button('I remember later').props.disabled).toBe(false);
 });
 
+it('retries a failed pronunciation without exposing technical errors or changing review answers', async () => {
+  await render();
+  await act(async () => button('Play word first').props.onPress());
+  const message = 'Audio took too long to load. Tap the word to retry.';
+  Object.assign(mockAudio, { error: message });
+  await refresh();
+  expect(renderer.root.findAll(node => node.props.children === message)).toHaveLength(0);
+  await act(async () => button('Retry audio').props.onPress());
+  expect(mockAudio.play).toHaveBeenCalledTimes(2);
+  expect(mockAudio.play).toHaveBeenLastCalledWith([expect.objectContaining({occurrenceId: 'first'})], 0, 'pub-release-a');
+  expect(saveReaderChanges).not.toHaveBeenCalled();
+});
+
 it('keeps the next clips ready across three pages, even after an unavailable word', async () => {
   jest.useFakeTimers();
   mockResource.settings = {libraryPlaySentenceAfterMiss:false};

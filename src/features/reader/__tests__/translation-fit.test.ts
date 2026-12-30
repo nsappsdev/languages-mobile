@@ -5,10 +5,27 @@ describe('translation typography fitting', () => {
 
   it('uses configured maximum typography when the label fits', () => {
     expect(fitTranslationLabel({ ...settings, availableWidth: 120, text: 'հաց' })).toEqual({
+      minContainerWidth: 29,
       containerWidth: 120,
       fontSize: 15,
       letterSpacing: 0.8,
     });
+  });
+
+  it('settles on one width when a centered word falls on fractional Android pixels', () => {
+    const density = 2.625;
+    const wordWidth = 50.334;
+    let parent = 51;
+    const widths = [];
+    for (let pass = 0; pass < 8; pass++) {
+      // Native text rounds the absolute left edge down and right edge up.
+      const left = (120 + (parent - wordWidth) / 2) * density;
+      const measured = (Math.ceil(left + wordWidth * density) - Math.floor(left)) / density;
+      const fit = fitTranslationLabel({ ...settings, text: 'կայծ', measuredWidth: 37, availableWidth: Math.ceil(measured) });
+      parent = Math.max(wordWidth, fit.minContainerWidth);
+      widths.push(parent);
+    }
+    expect(widths).toEqual(Array(8).fill(wordWidth));
   });
 
   it('shrinks within the configured limits and expands its overlay when necessary', () => {

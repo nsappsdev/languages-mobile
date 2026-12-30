@@ -80,7 +80,7 @@ const scrollPassage = (y: number) => act(async () => {
 const returnUp = () => button('accessibilityLabel', 'Scroll up to current word');
 const returnDown = () => button('accessibilityLabel', 'Scroll down to current word');
 
-it('places the explanation beside the period without shrinking its tap target', async () => {
+it('places a superscript question bubble after the period without shrinking its tap target', async () => {
   const original = mockResource.response;
   try {
     mockResource.response = { ...response, manifest: { ...response.manifest, texts: [{
@@ -90,6 +90,13 @@ it('places the explanation beside the period without shrinking its tap target', 
     const endWord = renderer.root.findByProps({ testID: 'reader-word-cat1' });
     expect(endWord.findAll(node => node.props.children === '.').length).toBeGreaterThan(0);
     const trigger = button('accessibilityLabel', 'Explain sentence 1');
+    const icon = trigger.findByProps({ name: 'chat-question-outline' });
+    expect(icon.props.size).toBe(18);
+    const badge = trigger.find(node => Array.isArray(node.props.style) && StyleSheet.flatten(node.props.style)?.width === 18);
+    const fontScale = Dimensions.get('window').fontScale;
+    const lineCenter = 4 + 27 * fontScale / 2;
+    const iconCenter = StyleSheet.flatten(badge.props.style).marginBottom + icon.props.size / 2;
+    expect(iconCenter - lineCenter).toBeCloseTo(settings.mainTextFontSize * fontScale / 2);
     expect(StyleSheet.flatten(trigger.props.style({ pressed: false }))).toMatchObject({
       alignItems: 'flex-start', paddingStart: 2, width: 44, minHeight: 44,
     });
@@ -283,12 +290,49 @@ it('can pause, resume and cancel a tapped Reading sentence without starting narr
   await pressControl('Pause narration');
   expect(mockAudio.pause).toHaveBeenCalledTimes(1);
   mockAudio.playing = false; mockAudio.canResume = true; await refresh();
-  await pressControl('Play narration');
+  await pressControl('Resume narration');
   expect(mockAudio.resume).toHaveBeenCalledTimes(1);
   mockAudio.canResume = false; mockAudio.loading = true; await refresh();
   await pressControl('Cancel loading audio');
   expect(mockAudio.pause).toHaveBeenCalledTimes(2);
   expect(mockAudio.play).toHaveBeenCalledTimes(1);
+});
+
+it.each(['a1', 'cat2'])('offers a direct retry of the last Reading tap on %s without a banner or a progress change', async id => {
+  await act(async () => button('accessibilityLabel', 'Mode Reading').props.onPress());
+  await tapWord('a2');
+  await tapWord(id);
+  const failed = mockAudio.play.mock.calls.at(-1)!;
+  const message = 'Audio took too long to load. Tap the word to retry.';
+  Object.assign(mockAudio, { playing: false, canResume: false, error: message });
+  await refresh();
+  expect(renderer.root.findAll(node => node.props.children === message)).toHaveLength(0);
+  const retry = button('accessibilityLabel', 'Retry audio');
+  expect(retry.props.disabled).toBeFalsy();
+  await act(async () => retry.props.onPress());
+  expect(mockAudio.play).toHaveBeenCalledTimes(3);
+  expect(mockAudio.play).toHaveBeenLastCalledWith(...failed);
+  expect(saveReaderChange).not.toHaveBeenCalled();
+  Object.assign(mockAudio, { playing: true, error: null });
+  await refresh();
+  expect(button('accessibilityLabel', 'Pause narration')).toBeDefined();
+  expect(button('accessibilityLabel', 'Retry audio')).toBeUndefined();
+});
+
+it('retries interrupted narration at its saved position without exposing player details', async () => {
+  Object.assign(mockAudio, { playing: false, canResume: true, error: 'Native audio player failed' });
+  await refresh();
+  expect(renderer.root.findAll(node => node.props.children === mockAudio.error)).toHaveLength(0);
+  await act(async () => button('accessibilityLabel', 'Retry audio').props.onPress());
+  expect(mockAudio.resume).toHaveBeenCalledTimes(1);
+  expect(mockAudio.play).not.toHaveBeenCalled();
+});
+
+it('keeps the same reading position when credentials refresh for this learner', async () => {
+  mockAudio.setSample.mockClear();
+  mockSession.user = { ...mockSession.user };
+  await refresh();
+  expect(mockAudio.setSample).not.toHaveBeenCalled();
 });
 
 it('warms the visible Reading sentence and saved word after scrolling away from Listen progress', async () => {
@@ -585,6 +629,26 @@ it('applies reader fonts, line heights and both gaps while fitting measured tran
   } finally {
     mockResource.settings = original;
   }
+});
+
+it('keeps the word container and translation stable across alternating native pixel measurements', async () => {
+  const node = (id: string) => renderer.root.findByProps({ testID: id + '-cat2' });
+  const measure = (id: string, width: number) => node(id).props.onLayout({ nativeEvent: { layout: { width } } });
+  const pixel = 1 / Dimensions.get('window').scale;
+  const widths = [];
+  for (const jitter of [0, pixel, 0, pixel]) {
+    await act(async () => {
+      measure('reader-word-text', 51 + jitter);
+      measure('measure-translation', 60 + jitter);
+    });
+    widths.push([StyleSheet.flatten(node('reader-translation-gap').props.style).minWidth,
+      StyleSheet.flatten(node('translation').props.style).width]);
+  }
+  expect(widths).toEqual(Array(4).fill(widths[0]));
+  expect(widths[0][0]).toBeLessThan(51);
+  await act(async () => measure('reader-word-text', 72));
+  expect(StyleSheet.flatten(node('translation').props.style).width).toBe(72);
+  expect(StyleSheet.flatten(node('reader-translation-gap').props.style).minWidth).toBe(widths[0][0]);
 });
 
 it('keeps the complete translation on one line above its word, even on a narrow screen', async () => {
